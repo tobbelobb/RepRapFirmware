@@ -18,6 +18,10 @@
 #include <GCodes/GCodeBuffer/GCodeBuffer.h>
 #include <Tools/Tool.h>
 
+#if RRF_HOST_BUILD
+# include <HostTiming.h>
+#endif
+
 #if SUPPORT_CAN_EXPANSION
 # include <CAN/CanInterface.h>
 # include "CAN/CanMotion.h"
@@ -120,7 +124,7 @@ GCodeResult DDARing::ConfigureMovementQueue(GCodeBuffer& gb, const StringRef& re
 			const ptrdiff_t memoryAvailable = Tasks::GetNeverUsedRam();
 			if (memoryNeeded >= memoryAvailable)
 			{
-				reply.printf("insufficient RAM (available %d, needed %" PRIu64 ")", memoryAvailable, memoryNeeded);
+				reply.printf("insufficient RAM (available %td, needed %" PRIu64 ")", memoryAvailable, memoryNeeded);
 				return GCodeResult::error;
 			}
 
@@ -279,6 +283,11 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 		bool retiredEndstopMove = false;
 		while (cdda->IsCommitted() && cdda->HasExpired())
 		{
+#if RRF_HOST_BUILD
+			const uint32_t clocksNeeded = cdda->GetClocksNeeded();
+			simulationTime += (float)clocksNeeded * (1.0/StepClockRate);
+			HostTiming::ReportSimulationClocks(clocksNeeded);
+#endif
 			++completedMoves;
 			//debugPrintf("Retiring move: now=%" PRIu32 " start=%" PRIu32 " dur=%" PRIu32 "\n", StepTimer::GetMovementTimerTicks(), cdda->GetMoveStartTime(), cdda->GetClocksNeeded());
 			if (cdda->IsCheckingEndstops())
@@ -329,6 +338,17 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 			ret = MoveTiming::StandardMoveWakeupInterval;
 		}
 
+#if RRF_HOST_BUILD
+		{
+			HostTiming::ClockTagScope clockScope(HostTiming::ClockStatKind::Simulation);
+			HostTiming::AdvanceStepClocks(1000);
+			// On host, the ISR can't keep up with virtual time advancement
+			// Segments accumulate in memory faster than they're freed, causing O(n²) slowdown
+			// We therefore free old segments that ended before the current time
+			reprap.GetMove().FreeOldSegments(StepTimer::GetMovementTimerTicks());
+		}
+#endif
+
 		if (simulationMode != SimulationMode::off)
 		{
 			return 0;
@@ -349,7 +369,6 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 				return moveTime;
 			}
 		}
-
 		return ret;
 	}
 
@@ -360,7 +379,14 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 		|| (simulationMode >= SimulationMode::normal && !CanAddMove())	// ...or we are simulating with a full ring, so waiting cannot gain any more lookahead
 	   )
 	{
-		const uint32_t ret = PrepareMoves(cdda, prepareAdvanceTime, 0, simulationMode);
+		if (!cdda->IsCommitted() && cdda->IsProvisional() && shouldStartMove) {
+			static int drains = 0;
+			drains++;
+			if (drains > 1) {
+				debugPrintf("Queue drained - starting first move after empty period.\n");
+			}
+		}
+		const uint32_t ret = PrepareMoves(cdda, prepareAdvanceTime, 0, 0, simulationMode);
 		if (cdda->IsCommitted())
 		{
 			if (simulationMode != SimulationMode::off)
@@ -387,6 +413,13 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 		}
 		return ret;
 	}
+#if RRF_HOST_BUILD
+	if (!cdda->IsCommitted() && cdda->IsProvisional())
+	{
+		HostTiming::AdvanceStepClocks(10);
+		HostTiming::ReportSimulationClocks(10);
+	}
+#endif
 
 	return (cdda->IsProvisional() && cdda != holdBarrier)
 			? MoveStartPollInterval									// there are moves in the queue but it is not time to prepare them yet

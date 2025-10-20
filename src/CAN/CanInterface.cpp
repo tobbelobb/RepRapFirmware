@@ -28,6 +28,9 @@
 #include <GCodes/GCodeBuffer/GCodeBuffer.h>
 #include <ClosedLoop/ClosedLoop.h>
 #include <AppNotifyIndices.h>
+#if RRF_HOST_BUILD
+# include <HostTorqueMode.h>
+#endif
 
 #if HAS_SBC_INTERFACE
 # include "SBC/SbcInterface.h"

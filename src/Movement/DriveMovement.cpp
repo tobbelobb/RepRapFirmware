@@ -468,6 +468,11 @@ static inline motioncalc_t fastLimSqrtm(motioncalc_t f) noexcept
 // Notify a step error. This always returns false so that CalcNextStepTimeFull can tail-chain to it.
 bool DriveMovement::LogStepError(uint8_t type, float info, const MoveSegment *seg) noexcept
 {
+#if RRF_HOST_BUILD
+	(void)type;
+	(void)info;
+	(void)seg;
+#else
 	if (Platform::genericDebugBuffer != nullptr)
 	{
 		const StringRef& dbgRef = Platform::genericDebugBuffer->GetRef();
@@ -480,6 +485,7 @@ bool DriveMovement::LogStepError(uint8_t type, float info, const MoveSegment *se
 		}
 		dbgRef.cat('\n');
 	}
+#endif
 	Platform::shouldTurnOffHeaters = true;
 	Platform::hasGenericDebug = true;
 	reprap.GetMove().StepErrorHalt();

@@ -13,6 +13,7 @@
 #include <CanMessageFormats.h>
 #include "CanInterface.h"
 #include <Platform/Platform.h>
+#include <Platform/RepRap.h>
 #include <GCodes/GCodes.h>
 #include <Movement/Move.h>
 #include <General/FreelistManager.h>
@@ -398,6 +399,17 @@ bool CanMotion::StopDriverWhenExecuting(DriverId driver, int32_t netStepsTaken) 
 bool CanMotion::RevertStoppedDrivers(MovementSystemNumber msNumber) noexcept
 {
 	StopListState& state = stopListStates[msNumber];
+#if RRF_HOST_BUILD
+	if (state.stopList == nullptr)
+	{
+		// Nothing to do, so don't block any waiting state machines
+		state.revertAll = false;
+		state.revertedAll = true;
+		state.whenRevertedAll = millis();
+		return true;
+	}
+#endif
+
 	if (!state.revertAll && !state.revertedAll)				// if not started reverting yet
 	{
 		state.revertAll = true;

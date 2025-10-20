@@ -8,6 +8,7 @@
 #ifndef SRC_ENDSTOPS_ENDSTOPDEFS_H_
 #define SRC_ENDSTOPS_ENDSTOPDEFS_H_
 
+#include <General/NamedEnum.h>
 #include <RepRapFirmware.h>
 
 // Forward declarations
