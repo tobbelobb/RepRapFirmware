@@ -119,6 +119,10 @@ private:
 	float minForce_Newton[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float maxForce_Newton[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float guyWireLengths[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// Rope on a drum of radius R sinks by spoolFlattening * T / R under tension T (mm²/N),
+	// and strained storage keeps wound rope at its winding strain T / springKPerUnitLength.
+	float spoolFlattening = 0.0F;
+	bool strainedSpoolStorage = false;
 	// Line attachment points on the mover, relative to its centre of mass
 	float attachments[HANGPRINTER_MAX_ANCHORS][3] = { { 0.0F } };
 	float torqueConstants[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
