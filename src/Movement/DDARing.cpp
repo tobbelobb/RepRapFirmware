@@ -248,6 +248,9 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 		// Free() makes a DDA empty before getPointer moves past it. On hardware the Main task cannot run in
 		// between; here it is another thread, which would take the ring for idle while moves remain.
 		TaskCriticalSectionLocker lock;
+		// Retire completed host segments before checking HasExpired() and before the ring can go idle,
+		// so live motor positions and AreDrivesStopped() reflect the current virtual clock.
+		reprap.GetMove().FreeOldSegments(StepTimer::GetMovementTimerTicks());
 #endif
 		// See if we can retire any completed moves
 		while (cdda->IsCommitted() && cdda->HasExpired())
@@ -293,17 +296,6 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 			}
 			ret = MoveTiming::StandardMoveWakeupInterval;
 		}
-
-#if RRF_HOST_BUILD
-		{
-			HostTiming::ClockTagScope clockScope(HostTiming::ClockStatKind::Simulation);
-			HostTiming::AdvanceStepClocks(1000);
-			// On host, the ISR can't keep up with virtual time advancement
-			// Segments accumulate in memory faster than they're freed, causing O(n²) slowdown
-			// We therefore free old segments that ended before the current time
-			reprap.GetMove().FreeOldSegments(StepTimer::GetMovementTimerTicks());
-		}
-#endif
 
 		if (simulationMode != SimulationMode::off)
 		{
@@ -368,18 +360,78 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 		}
 		return ret;
 	}
-#if RRF_HOST_BUILD
-	if (!cdda->IsCommitted() && cdda->IsProvisional())
-	{
-		HostTiming::AdvanceStepClocks(10);
-		HostTiming::ReportSimulationClocks(10);
-	}
-#endif
 
 	return (cdda->IsProvisional())
 			? MoveStartPollInterval									// there are moves in the queue but it is not time to prepare them yet
 				: MoveTiming::StandardMoveWakeupInterval;			// the queue is empty, nothing to do until new moves arrive
 }
+
+#if RRF_HOST_BUILD
+bool DDARing::GetNextHostEventClocks(uint32_t prepareAdvanceTime, uint32_t whenLastMoveAddedMs, uint32_t& clocksToAdvance) const noexcept
+{
+	const DDA *cdda = getPointer;
+	if (cdda->GetState() == DDA::empty)
+	{
+		return false;
+	}
+
+	if (cdda->IsCommitted())
+	{
+		const uint32_t now = StepTimer::GetMovementTimerTicks();
+		const DDA *const currentMove = cdda;
+		const int32_t ticksUntilFinish = (int32_t)(currentMove->GetMoveFinishTime() - now);
+		uint32_t clocksToRetire = (ticksUntilFinish > 0)
+			? static_cast<uint32_t>(ticksUntilFinish)
+			: reprap.GetMove().GetEarliestPendingSegmentRemainingClocks(now);
+		if (clocksToRetire == 0)
+		{
+			clocksToRetire = 1u;
+		}
+
+		uint32_t preparedTime = 0;
+		while (cdda->IsCommitted())
+		{
+			preparedTime += cdda->GetTimeLeft();
+			cdda = cdda->GetNext();
+		}
+
+		if (cdda->IsProvisional() && preparedTime >= prepareAdvanceTime)
+		{
+			const int32_t ticksUntilStart = (int32_t)(currentMove->GetMoveStartTime() - now);
+			const uint32_t preStart = (ticksUntilStart > 0) ? static_cast<uint32_t>(ticksUntilStart) : 0u;
+			const uint64_t clocksToPrepare64 = static_cast<uint64_t>(preStart) + static_cast<uint64_t>(preparedTime - prepareAdvanceTime) + 1ULL;
+			clocksToAdvance = (clocksToPrepare64 < clocksToRetire)
+				? static_cast<uint32_t>(clocksToPrepare64)
+				: clocksToRetire;
+		}
+		else
+		{
+			clocksToAdvance = clocksToRetire;
+		}
+		return true;
+	}
+
+	if (cdda->IsProvisional())
+	{
+		constexpr uint64_t stepClocksPerMs = StepClockRate / 1000ULL;
+		const uint64_t now64 = HostTiming::StepClocks64();
+		const uint32_t nowMs = static_cast<uint32_t>(now64 / stepClocksPerMs);
+		const uint32_t elapsedMs = nowMs - whenLastMoveAddedMs;
+		if (elapsedMs >= gracePeriod)
+		{
+			clocksToAdvance = 1u;
+		}
+		else
+		{
+			const uint64_t target64 = ((now64 / stepClocksPerMs) + static_cast<uint64_t>(gracePeriod - elapsedMs)) * stepClocksPerMs;
+			clocksToAdvance = (target64 > now64) ? static_cast<uint32_t>(target64 - now64) : 1u;
+		}
+		return true;
+	}
+
+	return false;
+}
+#endif
 
 #if SUPPORT_S_CURVE
 

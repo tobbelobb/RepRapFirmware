@@ -79,6 +79,10 @@ public:
 	void Diagnostics(const StringRef& reply, unsigned int ringNumber) noexcept;
 
 	bool SetWaitingToEmpty() noexcept;
+#if RRF_HOST_BUILD
+	bool IsWaitingToEmpty() const noexcept { return waitingForRingToEmpty; }
+	bool GetNextHostEventClocks(uint32_t prepareAdvanceTime, uint32_t whenLastMoveAddedMs, uint32_t& clocksToAdvance) const noexcept;
+#endif
 
 	GCodeResult ConfigureMovementQueue(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);
 

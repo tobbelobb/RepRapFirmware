@@ -17,6 +17,7 @@
 #include <Platform/TaskPriorities.h>
 
 #if RRF_HOST_BUILD
+# include <HostIdle.h>
 # include <networking/NetworkInterfaceHost.h>
 #endif
 
@@ -478,6 +479,12 @@ extern "C" [[noreturn]]void NetworkLoop(void *) noexcept
 // Start the network if it was enabled
 void Network::Activate() noexcept
 {
+#if RRF_HOST_BUILD
+	if (!HostIdle::IsServerMode())
+	{
+		return;
+	}
+#endif
 #if HAS_NETWORKING
 	// Allocate network buffers
 	NetworkBuffer::AllocateBuffers(NetworkBufferCount);

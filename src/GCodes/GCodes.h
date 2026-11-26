@@ -101,6 +101,9 @@ class GCodes
 public:
 	explicit GCodes(Platform& p) noexcept;
 	void Spin() noexcept;														// Called in a tight loop to make this class work
+#if RRF_HOST_BUILD
+	bool ConsumeHostMadeProgress() noexcept { const bool p = hostMadeProgress; hostMadeProgress = false; return p; }
+#endif
 	void Init() noexcept;														// Set it up
 	void Exit() noexcept;														// Shut it down
 	void Reset() noexcept;														// Reset some parameter to defaults
@@ -790,6 +793,9 @@ private:
 	bool displayNoToolWarning;					// True if we need to display a 'no tool selected' warning
 	bool m501SeenInConfigFile;					// true if M501 was executed from config.g
 	bool daemonRunning;
+#if RRF_HOST_BUILD
+	bool hostMadeProgress = false;
+#endif
 
 #if SUPPORT_ASYNC_MOVES
 	uint8_t numMotionSystemsUsed;
