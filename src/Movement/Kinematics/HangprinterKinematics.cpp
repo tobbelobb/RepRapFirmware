@@ -236,6 +236,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 	{
 		bool seen = false;
 		const bool seenNonGeometry = TryConfigureSegmentation(gb);
+		const size_t oldNumAnchors = numAnchors;
 		if (gb.Seen('N'))
 		{
 			const auto count = gb.GetUIValue();
@@ -248,20 +249,32 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
             numAnchors = count;
 			seen = true;
 		}
-		for (size_t i = 0; i < numAnchors; ++i)
+		// Validate swivel pulleys before changing the live geometry
+		float radii[HANGPRINTER_MAX_ANCHORS], axes[HANGPRINTER_MAX_ANCHORS][3];
+		memcpyf(radii, pulleyRadii, HANGPRINTER_MAX_ANCHORS);
+		memcpyf(axes[0], swivelAxes[0], 3 * HANGPRINTER_MAX_ANCHORS);
+		bool swivelSeen = false;
+		gb.TryGetFloatArray('R', numAnchors, radii, swivelSeen);
+		gb.TryGetFloatArray('V', 3 * numAnchors, axes[0], swivelSeen);
+		for (size_t i = 0; swivelSeen && i < numAnchors; ++i)
 		{
-			gb.TryGetFloatArray(ANCHOR_CHARS[i], 3, anchors[i], seen);
-		}
-		gb.TryGetFloatArray('R', numAnchors, pulleyRadii, seen);
-		gb.TryGetFloatArray('V', 3 * numAnchors, swivelAxes[0], seen);
-		for (size_t i = 0; seen && i < numAnchors; ++i)
-		{
-			if (pulleyRadii[i] > 0.0F && !(norm(swivelAxes[i]) > 0.0F))
+			if (radii[i] > 0.0F && !(norm(axes[i]) > 0.0F))
 			{
-				reply.printf("Swivel pulley %c needs a nonzero V axis", ANCHOR_CHARS[i]);
+				reply.printf("Swivel pulley %c needs a nonzero V axis; give R and V together", ANCHOR_CHARS[i]);
+				numAnchors = oldNumAnchors;
 				error = true;
 				return false;
 			}
+		}
+		if (swivelSeen)
+		{
+			memcpyf(pulleyRadii, radii, HANGPRINTER_MAX_ANCHORS);
+			memcpyf(swivelAxes[0], axes[0], 3 * HANGPRINTER_MAX_ANCHORS);
+			seen = true;
+		}
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			gb.TryGetFloatArray(ANCHOR_CHARS[i], 3, anchors[i], seen);
 		}
 		if (gb.Seen('P'))
 		{
@@ -546,6 +559,28 @@ float HangprinterKinematics::LineLength(const float pos[3], size_t i, float exit
 	return (float)length;
 }
 
+// How much of the free span's sideways curvature the turning fork takes away,
+// across the wheel plane with the given normal (see hp_swivel_turn)
+float HangprinterKinematics::LineTurn(const float pos[3], size_t i, const float exit[3], float normal[3]) const noexcept
+{
+	normal[0] = normal[1] = normal[2] = 0.0F;
+	if (!(pulleyRadii[i] > 0.0F))
+	{
+		return 0.0F;
+	}
+	const double entry[3] = { anchors[i][0], anchors[i][1], anchors[i][2] };
+	const double axis[3] = { swivelAxes[i][0], swivelAxes[i][1], swivelAxes[i][2] };
+	const double p[3] = { pos[0], pos[1], pos[2] };
+	const double e[3] = { exit[0], exit[1], exit[2] };
+	double n[3];
+	const double k = hp_swivel_turn(entry, axis, pulleyRadii[i], p, e, n);
+	for (size_t j = 0; j < 3; ++j)
+	{
+		normal[j] = (float)n[j];
+	}
+	return (float)k;
+}
+
 void HangprinterKinematics::LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept
 {
 	for (size_t i = 0; i < numAnchors; ++i)
@@ -636,10 +671,12 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 
 		if (hessians) {
 			float (&H)[3][3] = hessians[i];
+			float normal[3];
+			const float turn = LineTurn(pos, i, exit, normal) * invLen;
 			for (size_t r = 0; r < 3; ++r) {
 				for (size_t c = 0; c < 3; ++c) {
 					const float id = (r == c) ? invLen : 0.0F;
-					H[r][c] = id - diff[r] * diff[c] * invLen3;
+					H[r][c] = id - diff[r] * diff[c] * invLen3 - turn * normal[r] * normal[c];
 				}
 			}
 		}
@@ -991,155 +1028,66 @@ AxesBitmap HangprinterKinematics::MustBeHomedAxes(AxesBitmap axesMoving, bool di
 // Write the parameters to a file, returning true if success
 bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexcept
 {
-	bool ok = false;
-	String<255> scratchString;
+	// One parameter per line keeps each command below the G-code line limit
+	String<255> line;
+	auto write = [f, &line]() noexcept { line.cat("\n"); return f->Write(line.c_str()); };
+	auto writeFloats = [&](const char *command, char letter, const float *values, size_t count, const char *format) noexcept {
+		line.printf("%s %c", command, letter);
+		for (size_t i = 0; i < count; ++i)
+		{
+			if (i != 0)
+			{
+				line.cat(":");
+			}
+			line.catf(format, (double)values[i]);
+		}
+		return write();
+	};
+	auto writeUnsigned = [&](char letter, const uint32_t *values) noexcept {
+		line.printf("M666 %c", letter);
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			line.catf(i == 0 ? "%u" : ":%u", (unsigned)values[i]);
+		}
+		return write();
+	};
 
-	scratchString.printf("; Hangprinter parameters\n");
-	scratchString.printf("M669 K6 ");
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf("N%u ", (unsigned)numAnchors);
-	for (size_t i = 0; i < numAnchors; ++i)
+	line.printf("; Hangprinter parameters\nM669 K6 N%u", (unsigned)numAnchors);
+	bool ok = write();
+	for (size_t i = 0; ok && i < numAnchors; ++i)
 	{
-		scratchString.catf("%c%.3f:%.3f:%.3f ", ANCHOR_CHARS[i], (double)anchors[i][X_AXIS], (double)anchors[i][Y_AXIS], (double)anchors[i][Z_AXIS]);
+		ok = writeFloats("M669", ANCHOR_CHARS[i], anchors[i], 3, "%.3f");
 	}
-	ok = f->Write(scratchString.c_str());
+	if (!ok) return false;
+	line.printf("M669 P%.1f", (double)printRadius);
+	// Axes first: a restored radius needs its axis already in place
+	ok = write()
+		&& writeFloats("M669", 'V', swivelAxes[0], 3 * numAnchors, "%.4f")
+		&& writeFloats("M669", 'R', pulleyRadii, numAnchors, "%.3f");
 	if (!ok) return false;
 
-	scratchString.printf(" P%.1f\nM669 R%.3f", (double)printRadius, (double)pulleyRadii[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)pulleyRadii[i]);
-	}
-	ok = f->Write(scratchString.c_str());
+	line.printf("M666 A%u Q%.6f", (unsigned)anchorMode, (double)spoolBuildupFactor);
+	const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
+	ok = write()
+		&& writeFloats("M666", 'R', spoolRadii, numAnchors, "%.3f")
+		&& writeUnsigned('U', mechanicalAdvantage)
+		&& writeUnsigned('O', linesPerSpool)
+		&& writeUnsigned('N', linesPerAxis)
+		&& writeUnsigned('L', motorGearTeeth)
+		&& writeUnsigned('H', spoolGearTeeth)
+		&& writeUnsigned('J', fullStepsPerMotorRev);
 	if (!ok) return false;
-
-	scratchString.printf("\nM669 V%.4f:%.4f:%.4f", (double)swivelAxes[0][X_AXIS], (double)swivelAxes[0][Y_AXIS], (double)swivelAxes[0][Z_AXIS]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.4f:%.4f:%.4f", (double)swivelAxes[i][X_AXIS], (double)swivelAxes[i][Y_AXIS], (double)swivelAxes[i][Z_AXIS]);
-	}
-	scratchString.cat("\n");
-	ok = f->Write(scratchString.c_str());
+	line.printf("M666 W%.5f S%.2f", (double)moverWeight_kg, (double)springKPerUnitLength);
+	ok = write()
+		&& writeFloats("M666", 'I', minForce_Newton, numAnchors, "%.1f")
+		&& writeFloats("M666", 'X', maxForce_Newton, numAnchors, "%.1f")
+		&& writeFloats("M666", 'Y', guyWireLengths, numAnchors, "%.1f")
+		&& writeFloats("M666", 'C', torqueConstants, numAnchors, "%.4f")
+		&& writeFloats("M666", 'E', attachments[0], 3 * numAnchors, "%.3f")
+		&& writeFloats("M666", 'T', homeTension, numAnchors, "%.2f");
 	if (!ok) return false;
-
-	scratchString.printf("M666 A%u Q%.6f ", (unsigned)anchorMode, (double)spoolBuildupFactor);
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf("R%.3f", (double)spoolRadii[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)spoolRadii[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" U%.3f", (double)mechanicalAdvantage[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)mechanicalAdvantage[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" O%.3f", (double)linesPerSpool[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)linesPerSpool[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" N%u", (unsigned)linesPerAxis[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%u", (unsigned)linesPerAxis[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" L%.3f", (double)motorGearTeeth[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)motorGearTeeth[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" H%.3f", (double)spoolGearTeeth[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)spoolGearTeeth[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" J%.3f", (double)fullStepsPerMotorRev[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f", (double)fullStepsPerMotorRev[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-
-	scratchString.printf(" W%.2f S%.2f", (double)moverWeight_kg, (double)springKPerUnitLength);
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" I%.1f", (double)minForce_Newton[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.1f", (double)minForce_Newton[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" X%.1f", (double)maxForce_Newton[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.1f", (double)maxForce_Newton[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" Y%.1f", (double)guyWireLengths[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.1f", (double)guyWireLengths[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" C%.4f", (double)torqueConstants[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.4f", (double)torqueConstants[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf(" E%.3f:%.3f:%.3f", (double)attachments[0][X_AXIS], (double)attachments[0][Y_AXIS], (double)attachments[0][Z_AXIS]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.3f:%.3f:%.3f", (double)attachments[i][X_AXIS], (double)attachments[i][Y_AXIS], (double)attachments[i][Z_AXIS]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	scratchString.printf("\nM666 T%.2f", (double)homeTension[0]);
-	for (size_t i = 1; i < numAnchors; ++i)
-	{
-		scratchString.catf(":%.2f", (double)homeTension[i]);
-	}
-	ok = f->Write(scratchString.c_str());
-	if (!ok) return false;
-
-	uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
-	scratchString.printf("\nM666 F%u B%u P%u\n", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
-	ok = f->Write(scratchString.c_str());
-
-	return ok;
+	line.printf("M666 F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
+	return write();
 }
 
 // Write any calibration data that we need to resume a print after power fail, returning true if successful
