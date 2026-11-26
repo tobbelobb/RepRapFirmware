@@ -735,6 +735,10 @@ void RepRap::Spin() noexcept
 	spinningModule = Module::Gcodes;
 	gCodes->Spin();
 
+#if RRF_HOST_BUILD
+	move->HostSpin(gCodes->ConsumeHostMadeProgress());
+#endif
+
 	ticksInSpinState = 0;
 	spinningModule = Module::PrintMonitor;
 	printMonitor->Spin();

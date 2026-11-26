@@ -60,6 +60,9 @@
 #endif
 
 #include <limits>
+#if RRF_HOST_BUILD
+# include <HostTiming.h>
+#endif
 
 #define AVOID_SHORT_SEGMENTS	(0)
 
@@ -378,11 +381,13 @@ constexpr uint8_t Move::objectModelTableDescriptor[] =
 
 DEFINE_GET_OBJECT_MODEL_TABLE(Move)
 
+#if !RRF_HOST_BUILD
 // The Move task starts executing here
 [[noreturn]] static void MoveStart(void *param) noexcept
 {
 	static_cast<Move *>(param)->MoveLoop();
 }
+#endif
 
 Move::Move() noexcept
 	:
@@ -654,7 +659,13 @@ void Move::Init() noexcept
 	}
 #endif
 
+#if RRF_HOST_BUILD
+	// On host, Move is stepped deterministically in lockstep with GCodes from RepRap::Spin()
+	// instead of running in a racing OS thread.
+	stepsTimer.SetCallback(Move::TimerCallback, CallbackParameter(this));
+#else
 	moveTask.Create(MoveStart, "Move", this, TaskPriority::MovePriority);
+#endif
 }
 
 void Move::Exit() noexcept
@@ -675,6 +686,15 @@ void Move::Exit() noexcept
 	moveTask.TerminateAndUnlink();
 }
 
+#if RRF_HOST_BUILD
+uint32_t Move::HostMoveStep(bool& moveRead) noexcept
+{
+	if (reprap.IsStopped() || hadStepError)
+	{
+		moveRead = false;
+		return MoveTiming::StandardMoveWakeupInterval;
+	}
+#else
 [[noreturn]] void Move::MoveLoop() noexcept
 {
 	stepsTimer.SetCallback(Move::TimerCallback, CallbackParameter(this));
@@ -685,6 +705,7 @@ void Move::Exit() noexcept
 			// Emergency stop has been commanded, so terminate this task to prevent new moves being prepared and executed
 			moveTask.TerminateAndUnlink();
 		}
+#endif
 
 #if SUPPORT_REMOTE_COMMANDS
 		if (CanInterface::InExpansionMode())
@@ -695,11 +716,20 @@ void Move::Exit() noexcept
 			// (b) in future we may wish to use the Move task to queue movement commands
 			// So for now we just delay.
 			delay(10000);
+#if RRF_HOST_BUILD
+			moveRead = false;
+			return MoveTiming::StandardMoveWakeupInterval;
+#else
 			continue;
+#endif
 		}
 #endif
 
+#if RRF_HOST_BUILD
+		moveRead = false;
+#else
 		bool moveRead = false;
+#endif
 
 		// See if we can add another move to ring 0
 		const bool canAddRing0Move = rings[0].CanAddMove();
@@ -890,12 +920,134 @@ void Move::Exit() noexcept
 		// 1. If moves are being executed and there are unprepared moves in the queue, when it is time to prepare more moves.
 		// 2. If the queue was full and all moves in it were prepared, when we have completed one or more moves.
 		// 3. In order to implement idle timeout, we must wake up regularly anyway, say every half second (MoveTiming::StandardMoveWakeupInterval)
+#if RRF_HOST_BUILD
+		return nextPrepareDelay;
+}
+
+void Move::ResetHostTiming() noexcept
+{
+	const uint32_t now = millis();
+	whenIdleTimerStarted = now;
+	for (uint32_t& w : whenLastMoveAdded)
+	{
+		w = now;
+	}
+}
+
+uint32_t Move::GetEarliestPendingSegmentRemainingClocks(uint32_t now) const noexcept
+{
+	uint32_t minRemaining = std::numeric_limits<uint32_t>::max();
+	for (size_t drive = 0; drive < MaxAxesPlusExtruders; ++drive)
+	{
+		const MoveSegment *seg = dms[drive].segments;
+		if (seg != nullptr)
+		{
+			const uint32_t segEnd = seg->GetStartTime() + seg->GetDuration();
+			const int32_t rem = (int32_t)(segEnd - now);
+			if (rem > 0 && static_cast<uint32_t>(rem) < minRemaining)
+			{
+				minRemaining = static_cast<uint32_t>(rem);
+			}
+		}
+	}
+	return (minRemaining == std::numeric_limits<uint32_t>::max()) ? 0u : minRemaining;
+}
+
+void Move::HostSpin(bool gcodeProgress) noexcept
+{
+	if (reprap.IsStopped() || hadStepError)
+	{
+		return;
+	}
+
+	// Phase 1: Drain all immediately ready moves/segments from GCodes into the DDA rings
+	// without advancing virtual time, matching high-priority MoveTask preempting MainTask.
+	bool moveRead = false;
+	bool anyMoveRead = false;
+	do
+	{
+		(void)HostMoveStep(moveRead);
+		anyMoveRead = anyMoveRead || moveRead;
+	}
+	while (moveRead);
+
+	const bool ring0Idle = rings[0].IsIdle();
+#if SUPPORT_ASYNC_MOVES
+	const bool ring1Idle = rings[1].IsIdle();
+#else
+	const bool ring1Idle = true;
+#endif
+	if (ring0Idle && ring1Idle)
+	{
+		return;
+	}
+
+	// Only advance virtual time when a ring cannot accept more lookahead moves, GCodes is
+	// explicitly waiting for a ring to empty (M400/G4/EOF/etc.), or GCodes made no progress
+	// (e.g. interactive HTTP command finished without M400, macro ended, or GCodeQueue full).
+	bool mustAdvance =
+		(!ring0Idle && (!rings[0].CanAddMove() || rings[0].IsWaitingToEmpty()))
+#if SUPPORT_ASYNC_MOVES
+		|| (!ring1Idle && (!rings[1].CanAddMove() || rings[1].IsWaitingToEmpty()))
+#endif
+		;
+
+	if (!mustAdvance && !gcodeProgress && !anyMoveRead)
+	{
+		mustAdvance = true;
+	}
+
+	if (!mustAdvance)
+	{
+		return;
+	}
+
+	// Phase 2: Discrete-event advance to the exact next movement event across all active rings.
+	const uint32_t prepareAdvanceTime = axisShaper.GetPrepareAdvanceTime();
+	uint32_t nextEventClocks = std::numeric_limits<uint32_t>::max();
+	bool haveEvent = false;
+
+	if (!ring0Idle)
+	{
+		uint32_t ringClocks = 0;
+		if (rings[0].GetNextHostEventClocks(prepareAdvanceTime, whenLastMoveAdded[0], ringClocks))
+		{
+			nextEventClocks = min<uint32_t>(nextEventClocks, ringClocks);
+			haveEvent = true;
+		}
+	}
+#if SUPPORT_ASYNC_MOVES
+	if (!ring1Idle)
+	{
+		uint32_t ringClocks = 0;
+		if (rings[1].GetNextHostEventClocks(prepareAdvanceTime, whenLastMoveAdded[1], ringClocks))
+		{
+			nextEventClocks = min<uint32_t>(nextEventClocks, ringClocks);
+			haveEvent = true;
+		}
+	}
+#endif
+
+	if (haveEvent && nextEventClocks > 0)
+	{
+		HostTiming::ClockTagScope clockScope(HostTiming::ClockStatKind::Simulation);
+		HostTiming::AdvanceStepClocks(nextEventClocks);
+
+		do
+		{
+			(void)HostMoveStep(moveRead);
+		}
+		while (moveRead);
+	}
+}
+#else
 		if (!moveRead && nextPrepareDelay != 0)
 		{
 			TaskBase::TakeIndexed(NotifyIndices::Move, nextPrepareDelay);
 		}
 	}
 }
+#endif
 
 // This is called from GCodes to tell the Move task that a move is available
 void Move::MoveAvailable() noexcept

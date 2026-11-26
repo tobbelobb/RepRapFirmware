@@ -441,6 +441,9 @@ void GCodes::CheckFinishedRunningConfigFile(GCodeBuffer& gb) noexcept
 
 void GCodes::Spin() noexcept
 {
+#if RRF_HOST_BUILD
+	hostMadeProgress = false;
+#endif
 	if (!active)
 	{
 		return;
@@ -592,6 +595,12 @@ bool GCodes::SpinGCodeBuffer(GCodeBuffer& gb) noexcept
 				}
 			}
 			result = shouldAbort;
+#if RRF_HOST_BUILD
+			if (shouldAbort)
+			{
+				hostMadeProgress = true;
+			}
+#endif
 		}
 		else
 		{
@@ -600,7 +609,16 @@ bool GCodes::SpinGCodeBuffer(GCodeBuffer& gb) noexcept
 	}
 	else
 	{
+#if RRF_HOST_BUILD
+		const GCodeState prevState = gb.GetState();
+#endif
 		RunStateMachine(gb, reply.GetRef());                            // execute the state machine
+#if RRF_HOST_BUILD
+		if (gb.GetState() != prevState)
+		{
+			hostMadeProgress = true;
+		}
+#endif
 		result = true;													// assume we did something useful (not necessarily true, e.g. could be waiting for movement to stop)
 	}
 
@@ -638,12 +656,31 @@ bool GCodes::StartNextGCode(GCodeBuffer& gb, const StringRef& reply) noexcept
 	}
 	else if (gb.IsReady() || gb.IsExecuting())
 	{
+#if RRF_HOST_BUILD
+		const GCodeState prevState = gb.GetState();
+		const bool finished = ActOnCode(gb, reply);
+		gb.SetFinished(finished);
+		if (finished || gb.GetState() != prevState)
+		{
+			hostMadeProgress = true;
+		}
+#else
 		gb.SetFinished(ActOnCode(gb, reply));
+#endif
 		return true;
 	}
 	else if (gb.IsDoingFile())
 	{
+#if RRF_HOST_BUILD
+		const bool didFileWork = DoFilePrint(gb, reply);
+		if (didFileWork)
+		{
+			hostMadeProgress = true;
+		}
+		return didFileWork;
+#else
 		return DoFilePrint(gb, reply);
+#endif
 	}
 	else if (&gb == AutoPauseGCode() && !gb.LatestMachineState().waitingForAcknowledgement)
 	{
@@ -689,6 +726,9 @@ bool GCodes::StartNextGCode(GCodeBuffer& gb, const StringRef& reply) noexcept
 			(gb.GetNormalInput() != nullptr) && gb.GetNormalInput()->FillBuffer(&gb);
 		if (gotCommand)
 		{
+#if RRF_HOST_BUILD
+			hostMadeProgress = true;
+#endif
 			gb.DecodeCommand();
 			bool done;
 			try

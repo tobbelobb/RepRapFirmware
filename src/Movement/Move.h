@@ -116,7 +116,14 @@ public:
 	void Init() noexcept;													// Start me up
 	void Exit() noexcept;													// Shut down
 
+#if RRF_HOST_BUILD
+	uint32_t HostMoveStep(bool& moveRead) noexcept;
+	void HostSpin(bool gcodeProgress) noexcept;
+	void ResetHostTiming() noexcept;
+	uint32_t GetEarliestPendingSegmentRemainingClocks(uint32_t now) const noexcept;
+#else
 	[[noreturn]] void MoveLoop() noexcept;									// Main loop called by the Move task
+#endif
 
 	// Drivers configuration
 	size_t GetNumActualDirectDrivers() const noexcept;
