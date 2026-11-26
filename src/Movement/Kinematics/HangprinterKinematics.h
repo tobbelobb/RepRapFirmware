@@ -81,6 +81,8 @@ private:
 	void Recalc() noexcept;
 	void ForwardTransform(float const distances[HANGPRINTER_MAX_ANCHORS], float machinePos[3]) const noexcept;
 	float MotorPosToLinePos(const int32_t motorPos, size_t axis) const noexcept;
+	float LineLength(const float pos[3], size_t i, float exit[3]) const noexcept;
+	void LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept;
 
 	void PrintParameters(const StringRef& reply) const noexcept;			// Print all the parameters for debugging
 
@@ -89,6 +91,10 @@ private:
 	size_t numAnchors = DefaultNumAnchors;
 	float printRadius = 0.0F;
 	float anchors[HANGPRINTER_MAX_ANCHORS][3];
+	// Swivel pulley at each anchor: wheel radius (0 is a pinhole) and the unit
+	// direction the line travels as it enters. Anchors are then the entry points.
+	float pulleyRadii[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	float swivelAxes[HANGPRINTER_MAX_ANCHORS][3] = { { 0.0F } };
 
 	// Line buildup compensation configurables
 
@@ -111,6 +117,8 @@ private:
 	// Line attachment points on the mover, relative to its centre of mass
 	float attachments[HANGPRINTER_MAX_ANCHORS][3] = { { 0.0F } };
 	float torqueConstants[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// Direction-total tension in each line when the motor positions were zeroed at the origin
+	float homeTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 
 	FlexAlgorithm flexAlgorithm = FlexAlgorithm::Qp;
 	bool flexEnabled = false;
@@ -130,6 +138,8 @@ private:
 	float stepsPerMmAtOrigin[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	bool useConstantSpoolModel[HANGPRINTER_MAX_ANCHORS] = { false };
 	float distancesOrigin[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// Stretch present at the origin because of homeTension
+	float homeFlex[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// 1 / (RMS attachment distance). Zero means no moment equations.
 	float invAttachmentRadius = 0.0F;
 	float printRadiusSquared = 0.0F;
