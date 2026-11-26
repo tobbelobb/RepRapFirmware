@@ -1290,6 +1290,8 @@ bool Move::LowPowerOrStallPause(MovementState& ms) noexcept
 	return rings[ms.GetNumber()].LowPowerOrStallPause(ms);
 }
 
+#endif
+
 // Stop generating steps, returning true if a remote driver was told to stop and the CAN async sender needs waking.
 // Only a move that checks endstops has a stop list, so for a printing move no remote driver is told anything
 bool Move::CancelStepping(DDA *abandonedMove) noexcept
@@ -1337,8 +1339,6 @@ bool Move::CancelStepping(DDA *abandonedMove) noexcept
 
 	return wakeAsyncSender;
 }
-
-#endif
 
 #if SUPPORT_PHASE_STEPPING || SUPPORT_CLOSED_LOOP
 

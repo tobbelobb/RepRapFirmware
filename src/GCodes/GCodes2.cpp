@@ -4199,6 +4199,13 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 					if (changed || changedMode)
 					{
 						SetAllAxesNotHomed();
+						if (!changedMode)
+						{
+							for (MovementState& ms : moveStates)
+							{
+								ms.positionMayBeInaccurate = true;
+							}
+						}
 						reprap.MoveUpdated();
 					}
 					result = GetGCodeResultFromError(error);
@@ -4216,6 +4223,10 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 					if (changed)
 					{
 						SetAllAxesNotHomed();
+						for (MovementState& ms : moveStates)
+						{
+							ms.positionMayBeInaccurate = true;
+						}
 						reprap.MoveUpdated();
 					}
 					result = GetGCodeResultFromError(error);
@@ -4284,6 +4295,13 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 						if (kinematicsChanged)
 						{
 							SetInitialAxisAndDrivePositions();
+						}
+						else
+						{
+							for (MovementState& ms : moveStates)
+							{
+								ms.positionMayBeInaccurate = true;
+							}
 						}
 						reprap.MoveUpdated();
 					}

@@ -477,7 +477,7 @@ bool OutputBuffer::WriteToFile(FileData& f) const noexcept
 
 /*static*/ void OutputBuffer::Diagnostics(const StringRef& reply) noexcept
 {
-	reply.lcatf("Used output buffers: %zu of %zu (%zu max)", usedOutputBuffers.load(), (size_t)OUTPUT_BUFFER_COUNT, (size_t)maxUsedOutputBuffers);
+	reply.lcatf("Used output buffers: %u of %u (%u max)", (unsigned int)usedOutputBuffers.load(), (unsigned int)OUTPUT_BUFFER_COUNT, (unsigned int)maxUsedOutputBuffers);
 }
 
 //*************************************************************************************************

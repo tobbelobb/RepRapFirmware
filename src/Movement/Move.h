@@ -410,8 +410,8 @@ public:
 	bool PausePrint(MovementState& ms) noexcept;											// Pause the print as soon as we can, returning true if we were able to
 #if HAS_VOLTAGE_MONITOR || HAS_STALL_DETECT
 	bool LowPowerOrStallPause(MovementState& ms) noexcept;									// Pause the print immediately, returning true if we were able to
-	bool CancelStepping(DDA *abandonedMove) noexcept;										// Stop generating steps, returning true if a remote driver was told to stop
 #endif
+	bool CancelStepping(DDA *abandonedMove) noexcept;										// Stop generating steps, returning true if a remote driver was told to stop
 	void FeedHold() noexcept;																// Stop all rings as soon as we can and keep their queued moves for ReleaseFeedHold
 	void ReleaseFeedHold() noexcept;														// Carry on with the moves kept back by FeedHold, returning to the held position first if we jogged away from it
 	bool IsFeedHoldActive() const noexcept { return rings[0].IsHeld(); }					// all rings are held and released together
