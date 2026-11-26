@@ -332,14 +332,15 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		// Buildup is a different spool model. Validate Q, K and V together before changing anything.
 		float newSpoolBuildupFactor = spoolBuildupFactor;
 		float newSpoolFlattening = spoolFlattening;
-		uint32_t newStrainedSpoolStorage = strainedSpoolStorage ? 1u : 0u;
+		float newStrainedSpoolStorage = strainedSpoolStorage ? 1.0F : 0.0F;
 		bool spoolModelSeen = false;
 		gb.TryGetFValue('Q', newSpoolBuildupFactor, spoolModelSeen);
 		gb.TryGetFValue('K', newSpoolFlattening, spoolModelSeen);
-		gb.TryGetUIValue('V', newStrainedSpoolStorage, spoolModelSeen);
+		gb.TryGetFValue('V', newStrainedSpoolStorage, spoolModelSeen);
 		if (spoolModelSeen
-			&& (!(newSpoolFlattening >= 0.0F) || newStrainedSpoolStorage > 1u
-				|| (newSpoolBuildupFactor != 0.0F && (newSpoolFlattening != 0.0F || newStrainedSpoolStorage != 0u))))
+			&& (!std::isfinite(newSpoolFlattening) || newSpoolFlattening < 0.0F
+				|| (newStrainedSpoolStorage != 0.0F && newStrainedSpoolStorage != 1.0F)
+				|| (newSpoolBuildupFactor != 0.0F && (newSpoolFlattening != 0.0F || newStrainedSpoolStorage != 0.0F))))
 		{
 			reply.copy("Spool buildup Q cannot be combined with flattening K or strained storage V. Use K >= 0 and V0 or V1");
 			error = true;
@@ -355,13 +356,6 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
             }
             anchorMode = (HangprinterAnchorMode)unsignedAnchorMode;
         }
-		if (spoolModelSeen)
-		{
-			spoolBuildupFactor = newSpoolBuildupFactor;
-			spoolFlattening = newSpoolFlattening;
-			strainedSpoolStorage = newStrainedSpoolStorage != 0u;
-			geometryParamSeen = true;
-		}
 		gb.TryGetFloatArray('R', numAnchors, spoolRadii, geometryParamSeen);
 		gb.TryGetUIArray('U', numAnchors, mechanicalAdvantage, geometryParamSeen);
 		gb.TryGetUIArray('O', numAnchors, linesPerSpool, geometryParamSeen);
@@ -412,6 +406,14 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		gb.TryGetBValue('B', ignoreGravity, geometryParamSeen);
 		gb.TryGetBValue('P', ignorePretension, geometryParamSeen);
+		// Assign the spool model only after every other value parsed without error.
+		if (spoolModelSeen)
+		{
+			spoolBuildupFactor = newSpoolBuildupFactor;
+			spoolFlattening = newSpoolFlattening;
+			strainedSpoolStorage = newStrainedSpoolStorage != 0.0F;
+			geometryParamSeen = true;
+		}
 		if (geometryParamSeen || seenFlexParam)
 		{
 			Recalc();
