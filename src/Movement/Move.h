@@ -120,6 +120,7 @@ public:
 	uint32_t HostMoveStep(bool& moveRead) noexcept;
 	void HostSpin(bool gcodeProgress) noexcept;
 	void ResetHostTiming() noexcept;
+	bool HasPendingHostSegments() const noexcept;
 	uint32_t GetEarliestPendingSegmentRemainingClocks(uint32_t now) const noexcept;
 #else
 	[[noreturn]] void MoveLoop() noexcept;									// Main loop called by the Move task
@@ -403,7 +404,11 @@ public:
 	void CancelStepping() noexcept;															// Stop generating steps
 #endif
 
+#if RRF_HOST_BUILD
+	bool NoLiveMovement() const noexcept { return rings[0].IsIdle() && !HasPendingHostSegments(); }	// Is a move running, or are there any queued or shaped segments pending?
+#else
 	bool NoLiveMovement() const noexcept { return rings[0].IsIdle(); }						// Is a move running, or are there any queued?
+#endif
 
 	uint32_t GetScheduledMoves() const noexcept { return rings[0].GetScheduledMoves(); }	// How many moves have been scheduled?
 	uint32_t GetCompletedMoves() const noexcept { return rings[0].GetCompletedMoves(); }	// How many moves have been completed?

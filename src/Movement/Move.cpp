@@ -916,6 +916,18 @@ void Move::ResetHostTiming() noexcept
 	}
 }
 
+bool Move::HasPendingHostSegments() const noexcept
+{
+	for (size_t drive = 0; drive < MaxAxesPlusExtruders; ++drive)
+	{
+		if (dms[drive].MotionPending())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 uint32_t Move::GetEarliestPendingSegmentRemainingClocks(uint32_t now) const noexcept
 {
 	uint32_t minRemaining = std::numeric_limits<uint32_t>::max();
@@ -959,14 +971,16 @@ void Move::HostSpin(bool gcodeProgress) noexcept
 #else
 	const bool ring1Idle = true;
 #endif
-	if (ring0Idle && ring1Idle)
+	const bool pendingSegments = HasPendingHostSegments();
+	if (ring0Idle && ring1Idle && !pendingSegments)
 	{
 		return;
 	}
 
 	// Only advance virtual time when a ring cannot accept more lookahead moves, GCodes is
 	// explicitly waiting for a ring to empty (M400/G4/EOF/etc.), or GCodes made no progress
-	// (e.g. interactive HTTP command finished without M400, macro ended, or GCodeQueue full).
+	// (e.g. waiting for delayed input-shaped segments to finish, interactive HTTP command
+	// finished without M400, macro ended, or GCodeQueue full).
 	bool mustAdvance =
 		(!ring0Idle && (!rings[0].CanAddMove() || rings[0].IsWaitingToEmpty()))
 #if SUPPORT_ASYNC_MOVES
@@ -984,7 +998,8 @@ void Move::HostSpin(bool gcodeProgress) noexcept
 		return;
 	}
 
-	// Phase 2: Discrete-event advance to the exact next movement event across all active rings.
+	// Phase 2: Discrete-event advance to the exact next movement event across all active rings
+	// and any remaining delayed (e.g. input-shaped) drive segments.
 	const uint32_t prepareAdvanceTime = axisShaper.GetPrepareAdvanceTime();
 	uint32_t nextEventClocks = std::numeric_limits<uint32_t>::max();
 	bool haveEvent = false;
@@ -1009,6 +1024,19 @@ void Move::HostSpin(bool gcodeProgress) noexcept
 		}
 	}
 #endif
+	if (ring0Idle && ring1Idle && pendingSegments)
+	{
+		const uint32_t segClocks = GetEarliestPendingSegmentRemainingClocks(StepTimer::GetMovementTimerTicks());
+		if (segClocks > 0)
+		{
+			nextEventClocks = min<uint32_t>(nextEventClocks, segClocks);
+			haveEvent = true;
+		}
+		else
+		{
+			FreeOldSegments(StepTimer::GetMovementTimerTicks());
+		}
+	}
 
 	if (haveEvent && nextEventClocks > 0)
 	{
@@ -1055,15 +1083,6 @@ bool Move::WaitingForAllMovesFinished(MovementSystemNumber msNumber
 		return false;
 	}
 
-#if RRF_HOST_BUILD
-	// In host simulation, moves are "finished" when the ring is empty
-	// No need to check for physical drive motion since we're not on real hardware
-	(void)msNumber;  // Suppress unused parameter warning
-#if SUPPORT_ASYNC_MOVES
-	(void)logicalDrivesOwned;
-#endif
-	return true;
-#else
 	// If input shaping is enabled then movement may continue for a little while longer
 #if SUPPORT_ASYNC_MOVES
 	return logicalDrivesOwned.IterateWhile([this](unsigned int axisOrExtruder, unsigned int) noexcept -> bool
@@ -1079,7 +1098,6 @@ bool Move::WaitingForAllMovesFinished(MovementSystemNumber msNumber
 			return false;
 		}
 	}
-#endif
 	return true;
 #endif
 }
