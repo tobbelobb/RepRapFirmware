@@ -333,16 +333,22 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		float newSpoolBuildupFactor = spoolBuildupFactor;
 		float newSpoolFlattening = spoolFlattening;
 		float newStrainedSpoolStorage = strainedSpoolStorage ? 1.0F : 0.0F;
+		float newSpringKPerUnitLength = springKPerUnitLength;
 		bool spoolModelSeen = false;
+		bool springSeen = false;
 		gb.TryGetFValue('Q', newSpoolBuildupFactor, spoolModelSeen);
 		gb.TryGetFValue('K', newSpoolFlattening, spoolModelSeen);
 		gb.TryGetFValue('V', newStrainedSpoolStorage, spoolModelSeen);
-		if (spoolModelSeen
+		gb.TryGetFValue('S', newSpringKPerUnitLength, springSeen);
+		const bool spoolStorage = newSpoolFlattening != 0.0F || newStrainedSpoolStorage != 0.0F;
+		if ((spoolModelSeen || springSeen)
 			&& (!std::isfinite(newSpoolFlattening) || newSpoolFlattening < 0.0F
 				|| (newStrainedSpoolStorage != 0.0F && newStrainedSpoolStorage != 1.0F)
-				|| (newSpoolBuildupFactor != 0.0F && (newSpoolFlattening != 0.0F || newStrainedSpoolStorage != 0.0F))))
+				|| (newSpoolBuildupFactor != 0.0F && spoolStorage)
+				|| (spoolStorage && !(newSpringKPerUnitLength > 0.0F && std::isfinite(newSpringKPerUnitLength)))))
 		{
-			reply.copy("Spool buildup Q cannot be combined with flattening K or strained storage V. Use K >= 0 and V0 or V1");
+			reply.copy("Spool buildup Q cannot be combined with flattening K or strained storage V. Use K >= 0, V0 or V1,"
+				" and with K or V a positive, finite S");
 			error = true;
 			return false;
 		}
@@ -364,7 +370,6 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		gb.TryGetUIArray('H', numAnchors, spoolGearTeeth, geometryParamSeen);
 		gb.TryGetUIArray('J', numAnchors, fullStepsPerMotorRev, geometryParamSeen);
 		gb.TryGetFValue('W', moverWeight_kg, geometryParamSeen);
-		gb.TryGetFValue('S', springKPerUnitLength, geometryParamSeen);
 		gb.TryGetFloatArray('I', numAnchors, minForce_Newton, geometryParamSeen);
 		gb.TryGetFloatArray('X', numAnchors, maxForce_Newton, geometryParamSeen);
 		gb.TryGetFloatArray('Y', numAnchors, guyWireLengths, geometryParamSeen);
@@ -406,8 +411,13 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		gb.TryGetBValue('B', ignoreGravity, geometryParamSeen);
 		gb.TryGetBValue('P', ignorePretension, geometryParamSeen);
-		// Assign the spool model only after every other value parsed without error.
-		if (spoolModelSeen)
+		// Assign the spool model only after every other value parsed and validated.
+		if (springSeen && !error)
+		{
+			springKPerUnitLength = newSpringKPerUnitLength;
+			geometryParamSeen = true;
+		}
+		if (spoolModelSeen && !error)
 		{
 			spoolBuildupFactor = newSpoolBuildupFactor;
 			spoolFlattening = newSpoolFlattening;
