@@ -86,6 +86,7 @@ private:
 	void ForwardTransform(float const distances[HANGPRINTER_MAX_ANCHORS], float machinePos[3]) const noexcept;
 	float MotorPosToLinePos(const int32_t motorPos, size_t axis) const noexcept;
 	float LineLength(const float pos[3], size_t i, float exit[3]) const noexcept;
+	float LineTurn(const float pos[3], size_t i, const float exit[3], float normal[3]) const noexcept;
 	void LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept;
 
 	void PrintParameters(const StringRef& reply) const noexcept;			// Print all the parameters for debugging
