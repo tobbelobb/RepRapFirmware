@@ -7,6 +7,7 @@
 
 #include "HangprinterKinematics.h"
 #include "ForwardWorkspace.h"
+#include "SwivelPulley.h"
 
 #if SUPPORT_HANGPRINTER
 
@@ -141,6 +142,9 @@ void HangprinterKinematics::Init() noexcept
 	for (size_t i = 0; i < HANGPRINTER_MAX_ANCHORS; ++i)
 	{
 		attachments[i][X_AXIS] = attachments[i][Y_AXIS] = attachments[i][Z_AXIS] = 0.0F;
+		swivelAxes[i][X_AXIS] = swivelAxes[i][Y_AXIS] = swivelAxes[i][Z_AXIS] = 0.0F;
+		pulleyRadii[i] = 0.0F;
+		homeTension[i] = 0.0F;
 	}
 	ARRAY_INIT(torqueConstants, DefaultTorqueConstants);
 
@@ -163,10 +167,22 @@ void HangprinterKinematics::Recalc() noexcept
 	// This is the difference between a "line length" and a "line position"
 	// "line length" == ("line position" + "line length in origin")
 	float attachmentRadiusSq = 0.0F;
+	const float origin[3] = { 0.0F, 0.0F, 0.0F };
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		distancesOrigin[i] = norm(anchors[i]);
+		const float axisLength = norm(swivelAxes[i]);
+		if (axisLength > 0.0F)
+		{
+			for (size_t j = 0; j < 3; ++j)
+			{
+				swivelAxes[i][j] /= axisLength;
+			}
+		}
+		float exit[3];
+		distancesOrigin[i] = LineLength(origin, i, exit);
 		attachmentRadiusSq += fsquare(norm(attachments[i]));
+		homeFlex[i] = homeTension[i] / (SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i])
+		                                * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]);
 	}
 	invAttachmentRadius = (attachmentRadiusSq > 1.0e-9F) ? fastSqrtf((float)numAnchors / attachmentRadiusSq) : 0.0F;
 
@@ -241,6 +257,17 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		{
 			gb.TryGetFloatArray(ANCHOR_CHARS[i], 3, anchors[i], seen);
 		}
+		gb.TryGetFloatArray('R', numAnchors, pulleyRadii, seen);
+		gb.TryGetFloatArray('V', 3 * numAnchors, swivelAxes[0], seen);
+		for (size_t i = 0; seen && i < numAnchors; ++i)
+		{
+			if (pulleyRadii[i] > 0.0F && !(norm(swivelAxes[i]) > 0.0F))
+			{
+				reply.printf("Swivel pulley %c needs a nonzero V axis", ANCHOR_CHARS[i]);
+				error = true;
+				return false;
+			}
+		}
 		if (gb.Seen('P'))
 		{
 			printRadius = gb.GetPositiveFValue();
@@ -262,6 +289,16 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 					    ANCHOR_CHARS[i], (double)anchors[i][X_AXIS], (double)anchors[i][Y_AXIS], (double)anchors[i][Z_AXIS]);
 			}
 			reply.lcatf("P:Print radius: %.1f", (double)printRadius);
+			reply.lcatf("R%.1f", (double)pulleyRadii[0]);
+			for (size_t i = 1; i < numAnchors; ++i)
+			{
+				reply.catf(":%.1f", (double)pulleyRadii[i]);
+			}
+			reply.catf(" V%.2f:%.2f:%.2f", (double)swivelAxes[0][X_AXIS], (double)swivelAxes[0][Y_AXIS], (double)swivelAxes[0][Z_AXIS]);
+			for (size_t i = 1; i < numAnchors; ++i)
+			{
+				reply.catf(":%.2f:%.2f:%.2f", (double)swivelAxes[i][X_AXIS], (double)swivelAxes[i][Y_AXIS], (double)swivelAxes[i][Z_AXIS]);
+			}
 		}
 	}
 	else if (mCode == 666)
@@ -301,6 +338,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		gb.TryGetFloatArray('Y', numAnchors, guyWireLengths, geometryParamSeen);
 		gb.TryGetFloatArray('E', 3 * numAnchors, attachments[0], geometryParamSeen);
 		gb.TryGetFloatArray('C', numAnchors, torqueConstants, geometryParamSeen);
+		gb.TryGetFloatArray('T', numAnchors, homeTension, geometryParamSeen);
 		int32_t flexCommand = 0;
 		if (gb.TryGetIValue('F', flexCommand, seenFlexParam))
 		{
@@ -417,6 +455,12 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			{
 				reply.catf(":%.3f:%.3f:%.3f", (double)attachments[i][X_AXIS], (double)attachments[i][Y_AXIS], (double)attachments[i][Z_AXIS]);
 			}
+
+			reply.lcatf("T%.2f", (double)homeTension[0]);
+			for (size_t i = 1; i < numAnchors; ++i)
+			{
+				reply.catf(":%.2f", (double)homeTension[i]);
+			}
 			const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
 			reply.lcatf("F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 		}
@@ -446,7 +490,8 @@ MovementError HangprinterKinematics::CartesianToMotorSteps(const float machinePo
 	float distances[HANGPRINTER_MAX_ANCHORS];
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		distances[i] = hyp3(machinePos, anchors[i]);
+		float exit[3];
+		distances[i] = LineLength(machinePos, i, exit);
 	}
 
 	float linePos[HANGPRINTER_MAX_ANCHORS];
@@ -485,6 +530,35 @@ MovementError HangprinterKinematics::CartesianToMotorSteps(const float machinePo
 }
 
 
+// Line length from the anchor (a swivel pulley's entry point) to the mover,
+// and where the line leaves the anchor towards it
+float HangprinterKinematics::LineLength(const float pos[3], size_t i, float exit[3]) const noexcept
+{
+	if (!(pulleyRadii[i] > 0.0F))
+	{
+		memcpyf(exit, anchors[i], 3);
+		return hyp3(pos, anchors[i]);
+	}
+	const double entry[3] = { anchors[i][0], anchors[i][1], anchors[i][2] };
+	const double axis[3] = { swivelAxes[i][0], swivelAxes[i][1], swivelAxes[i][2] };
+	const double p[3] = { pos[0], pos[1], pos[2] };
+	double out[3];
+	const double length = hp_swivel_length(entry, axis, pulleyRadii[i], p, out);
+	for (size_t j = 0; j < 3; ++j)
+	{
+		exit[j] = (float)out[j];
+	}
+	return (float)length;
+}
+
+void HangprinterKinematics::LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept
+{
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		LineLength(pos, i, exits[i]);
+	}
+}
+
 inline float HangprinterKinematics::MotorPosToLinePos(const int32_t motorPos, size_t axis) const noexcept
 {
 	if (useConstantSpoolModel[axis])
@@ -501,7 +575,8 @@ void HangprinterKinematics::FlexDistances(float const machinePos[3],
 	float distances[HANGPRINTER_MAX_ANCHORS];
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		distances[i] = hyp3(machinePos, anchors[i]);
+		float exit[3];
+		distances[i] = LineLength(machinePos, i, exit);
 	}
 	FlexDistances(machinePos, distances, flex);
 }
@@ -519,7 +594,7 @@ void HangprinterKinematics::FlexDistances(float const machinePos[3], float const
 
 	for (size_t i = 0; i < numAnchors; ++i) {
 		// Convert per-line stretch to effector distance; steps/mm already includes MA.
-		flex[i] = -F[i] / (springKs[i] * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]);
+		flex[i] = -F[i] / (springKs[i] * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]) + homeFlex[i];
 	}
 }
 
@@ -549,7 +624,10 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 
 	float cost = 0.0F;
 	for (size_t i = 0; i < numAnchors; ++i) {
-		float diff[3] = { pos[0] - anchors[i][0], pos[1] - anchors[i][1], pos[2] - anchors[i][2] };
+		// Lengths grow along the free span, from where the line leaves its anchor
+		float exit[3];
+		const float length = LineLength(pos, i, exit);
+		float diff[3] = { pos[0] - exit[0], pos[1] - exit[1], pos[2] - exit[2] };
 		float distance = norm(diff);
 		if (distance < 1e-6F) {
 			distance = 1e-6F;
@@ -558,7 +636,7 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 		const float invLen3 = invLen * invLen * invLen;
 
 		const float flex = baseImpact[i];
-		const float foundLinePos = distance - distancesOrigin[i] + flex;
+		const float foundLinePos = length - distancesOrigin[i] + flex;
 		residuals[i] = foundLinePos - linePositions[i];
 
 		if (hessians) {
@@ -646,7 +724,8 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
     double geometry[HANGPRINTER_MAX_ANCHORS][3], ranges[HANGPRINTER_MAX_ANCHORS];
     for (size_t i=0;i<numAnchors;++i) {
         for (size_t j=0;j<3;++j) geometry[i][j]=anchors[i][j];
-        ranges[i]=double(distancesOrigin[i])+linePositions[i];
+        // Seed swivel pulleys as pinholes at their entry points
+        ranges[i]=double(norm(anchors[i]))+linePositions[i];
     }
     double candidates[3][3], normal[3]; int planar=0;
     int candidateCount=hp_range_candidates(geometry,ranges,numAnchors,candidates,normal,&planar);
@@ -928,7 +1007,7 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 	ok = f->Write(scratchString.c_str());
 	if (!ok) return false;
 
-	scratchString.printf("N%u", (unsigned int)numAnchors);
+	scratchString.printf("N%u ", (unsigned int)numAnchors);
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
 		scratchString.catf("%c%.3f:%.3f:%.3f ", ANCHOR_CHARS[i], (double)anchors[i][X_AXIS], (double)anchors[i][Y_AXIS], (double)anchors[i][Z_AXIS]);
@@ -936,7 +1015,20 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 	ok = f->Write(scratchString.c_str());
 	if (!ok) return false;
 
-	scratchString.printf(" P%.1f", (double)printRadius);
+	scratchString.printf(" P%.1f\nM669 R%.3f", (double)printRadius, (double)pulleyRadii[0]);
+	for (size_t i = 1; i < numAnchors; ++i)
+	{
+		scratchString.catf(":%.3f", (double)pulleyRadii[i]);
+	}
+	ok = f->Write(scratchString.c_str());
+	if (!ok) return false;
+
+	scratchString.printf("\nM669 V%.4f:%.4f:%.4f", (double)swivelAxes[0][X_AXIS], (double)swivelAxes[0][Y_AXIS], (double)swivelAxes[0][Z_AXIS]);
+	for (size_t i = 1; i < numAnchors; ++i)
+	{
+		scratchString.catf(":%.4f:%.4f:%.4f", (double)swivelAxes[i][X_AXIS], (double)swivelAxes[i][Y_AXIS], (double)swivelAxes[i][Z_AXIS]);
+	}
+	scratchString.cat("\n");
 	ok = f->Write(scratchString.c_str());
 	if (!ok) return false;
 
@@ -1043,8 +1135,16 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 	ok = f->Write(scratchString.c_str());
 	if (!ok) return false;
 
+	scratchString.printf("\nM666 T%.2f", (double)homeTension[0]);
+	for (size_t i = 1; i < numAnchors; ++i)
+	{
+		scratchString.catf(":%.2f", (double)homeTension[i]);
+	}
+	ok = f->Write(scratchString.c_str());
+	if (!ok) return false;
+
 	uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
-	scratchString.printf(" F%u B%u P%u\n", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
+	scratchString.printf("\nM666 F%u B%u P%u\n", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 	ok = f->Write(scratchString.c_str());
 
 	return ok;
@@ -1758,10 +1858,12 @@ void HangprinterKinematics::StaticForcesTikhonov(
 	const int M = hasAttachments ? 6 : 3;
 	const float lambda = hasAttachments ? cfg.lambdaMoments : cfg.lambda;
 	float A[HANGPRINTER_MAX_ROWS * HANGPRINTER_MAX_ANCHORS] = {0.0f};
+	float exits[HANGPRINTER_MAX_ANCHORS][3];
+	LineExits(mover, exits);
 	if (hasAttachments) {
-		build_wrench_matrix(mover, anchors, attachments, invAttachmentRadius, numAnchors, A);
+		build_wrench_matrix(mover, exits, attachments, invAttachmentRadius, numAnchors, A);
 	} else {
-		build_direction_matrix(mover, anchors, numAnchors, A);
+		build_direction_matrix(mover, exits, numAnchors, A);
 	}
 
 	// Requested force, followed by the requested moment (always zero)
@@ -1836,10 +1938,12 @@ void HangprinterKinematics::StaticForcesQp(
 	float *T = out.tensions;
 	const bool hasAttachments = invAttachmentRadius > 0.0F;
 	float A[HANGPRINTER_MAX_ROWS * HANGPRINTER_MAX_ANCHORS] = {0.0f};
+	float exits[HANGPRINTER_MAX_ANCHORS][3];
+	LineExits(mover, exits);
 	if (hasAttachments) {
-		build_wrench_matrix(mover, anchors, attachments, invAttachmentRadius, numAnchors, A);
+		build_wrench_matrix(mover, exits, attachments, invAttachmentRadius, numAnchors, A);
 	} else {
-		build_direction_matrix(mover, anchors, numAnchors, A);
+		build_direction_matrix(mover, exits, numAnchors, A);
 	}
 
 	// Requested force, followed by the requested moment (always zero)
