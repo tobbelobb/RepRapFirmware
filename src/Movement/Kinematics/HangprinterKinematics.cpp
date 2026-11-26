@@ -236,7 +236,8 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 	{
 		bool seen = false;
 		const bool seenNonGeometry = TryConfigureSegmentation(gb);
-		const size_t oldNumAnchors = numAnchors;
+		// Parse with the new anchor count, and only make it live once everything parsed
+		size_t anchorCount = numAnchors;
 		if (gb.Seen('N'))
 		{
 			const auto count = gb.GetUIValue();
@@ -246,7 +247,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
                 error = true;
                 return false;
             }
-            numAnchors = count;
+            anchorCount = count;
 			seen = true;
 		}
 		// Validate swivel pulleys before changing the live geometry
@@ -254,33 +255,38 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		memcpyf(radii, pulleyRadii, HANGPRINTER_MAX_ANCHORS);
 		memcpyf(axes[0], swivelAxes[0], 3 * HANGPRINTER_MAX_ANCHORS);
 		bool swivelSeen = false;
-		gb.TryGetFloatArray('R', numAnchors, radii, swivelSeen);
-		gb.TryGetFloatArray('V', 3 * numAnchors, axes[0], swivelSeen);
-		for (size_t i = 0; swivelSeen && i < numAnchors; ++i)
+		gb.TryGetFloatArray('R', anchorCount, radii, swivelSeen);
+		gb.TryGetFloatArray('V', 3 * anchorCount, axes[0], swivelSeen);
+		for (size_t i = 0; swivelSeen && i < anchorCount; ++i)
 		{
 			if (radii[i] > 0.0F && !(norm(axes[i]) > 0.0F))
 			{
 				reply.printf("Swivel pulley %c needs a nonzero V axis; give R and V together", ANCHOR_CHARS[i]);
-				numAnchors = oldNumAnchors;
 				error = true;
 				return false;
 			}
 		}
+		seen = seen || swivelSeen;
+		float newAnchors[HANGPRINTER_MAX_ANCHORS][3];
+		memcpyf(newAnchors[0], anchors[0], 3 * HANGPRINTER_MAX_ANCHORS);
+		for (size_t i = 0; i < anchorCount; ++i)
+		{
+			gb.TryGetFloatArray(ANCHOR_CHARS[i], 3, newAnchors[i], seen);
+		}
+		float newPrintRadius = printRadius;
+		if (gb.Seen('P'))
+		{
+			newPrintRadius = gb.GetPositiveFValue();
+			seen = true;
+		}
+		numAnchors = anchorCount;
+		memcpyf(anchors[0], newAnchors[0], 3 * HANGPRINTER_MAX_ANCHORS);
 		if (swivelSeen)
 		{
 			memcpyf(pulleyRadii, radii, HANGPRINTER_MAX_ANCHORS);
 			memcpyf(swivelAxes[0], axes[0], 3 * HANGPRINTER_MAX_ANCHORS);
-			seen = true;
 		}
-		for (size_t i = 0; i < numAnchors; ++i)
-		{
-			gb.TryGetFloatArray(ANCHOR_CHARS[i], 3, anchors[i], seen);
-		}
-		if (gb.Seen('P'))
-		{
-			printRadius = gb.GetPositiveFValue();
-			seen = true;
-		}
+		printRadius = newPrintRadius;
 
 		if (seen)
 		{
@@ -666,7 +672,8 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 		const float invLen3 = invLen * invLen * invLen;
 
 		const float flex = baseImpact[i];
-		const float foundLinePos = length - distancesOrigin[i] + flex;
+		// Pinholes keep the clamped distance, as before swivel pulleys
+		const float foundLinePos = (pulleyRadii[i] > 0.0F ? length : distance) - distancesOrigin[i] + flex;
 		residuals[i] = foundLinePos - linePositions[i];
 
 		if (hessians) {
