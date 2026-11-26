@@ -117,6 +117,8 @@ void HangprinterKinematics::Init() noexcept
 	numAnchors = DefaultNumAnchors;
 	printRadius = DefaultPrintRadius;
 	spoolBuildupFactor = DefaultSpoolBuildupFactor;
+	spoolFlattening = 0.0F;
+	strainedSpoolStorage = false;
 	ARRAY_INIT(spoolRadii, DefaultSpoolRadii);
 	ARRAY_INIT(mechanicalAdvantage, DefaultMechanicalAdvantage);
 	ARRAY_INIT(linesPerSpool, DefaultLinesPerSpool);
@@ -327,6 +329,22 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		bool geometryParamSeen = false;
 		bool seenFlexParam = false;
+		// Buildup is a different spool model. Validate Q, K and V together before changing anything.
+		float newSpoolBuildupFactor = spoolBuildupFactor;
+		float newSpoolFlattening = spoolFlattening;
+		uint32_t newStrainedSpoolStorage = strainedSpoolStorage ? 1u : 0u;
+		bool spoolModelSeen = false;
+		gb.TryGetFValue('Q', newSpoolBuildupFactor, spoolModelSeen);
+		gb.TryGetFValue('K', newSpoolFlattening, spoolModelSeen);
+		gb.TryGetUIValue('V', newStrainedSpoolStorage, spoolModelSeen);
+		if (spoolModelSeen
+			&& (!(newSpoolFlattening >= 0.0F) || newStrainedSpoolStorage > 1u
+				|| (newSpoolBuildupFactor != 0.0F && (newSpoolFlattening != 0.0F || newStrainedSpoolStorage != 0u))))
+		{
+			reply.copy("Spool buildup Q cannot be combined with flattening K or strained storage V. Use K >= 0 and V0 or V1");
+			error = true;
+			return false;
+		}
         uint32_t unsignedAnchorMode = (uint32_t)anchorMode;
         if (gb.TryGetUIValue('A', unsignedAnchorMode, geometryParamSeen)) {
             if (unsignedAnchorMode > (uint32_t)HangprinterAnchorMode::CubeCorner
@@ -337,7 +355,13 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
             }
             anchorMode = (HangprinterAnchorMode)unsignedAnchorMode;
         }
-		gb.TryGetFValue('Q', spoolBuildupFactor, geometryParamSeen);
+		if (spoolModelSeen)
+		{
+			spoolBuildupFactor = newSpoolBuildupFactor;
+			spoolFlattening = newSpoolFlattening;
+			strainedSpoolStorage = newStrainedSpoolStorage != 0u;
+			geometryParamSeen = true;
+		}
 		gb.TryGetFloatArray('R', numAnchors, spoolRadii, geometryParamSeen);
 		gb.TryGetUIArray('U', numAnchors, mechanicalAdvantage, geometryParamSeen);
 		gb.TryGetUIArray('O', numAnchors, linesPerSpool, geometryParamSeen);
@@ -394,7 +418,8 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		else
 		{
-			reply.printf("M666 A%u Q%.4f\n", (unsigned)anchorMode, (double)spoolBuildupFactor);
+			reply.printf("M666 A%u Q%.4f K%.4f V%u\n", (unsigned)anchorMode, (double)spoolBuildupFactor,
+				(double)spoolFlattening, strainedSpoolStorage ? 1u : 0u);
 
 			reply.lcatf("R%.2f", (double)spoolRadii[0]);
 			for (size_t i = 1; i < numAnchors; ++i)
@@ -631,6 +656,12 @@ void HangprinterKinematics::FlexDistances(float const machinePos[3], float const
 	for (size_t i = 0; i < numAnchors; ++i) {
 		// Convert per-line stretch to effector distance; steps/mm already includes MA.
 		flex[i] = -F[i] / (springKs[i] * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]) + homeFlex[i];
+		// The drum stores rope at the strain and flattened radius it was wound with, so a motor-side
+		// millimetre carries less rest length. Assume the rope was wound at the current tension.
+		const float tension = F[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+		const float strain = strainedSpoolStorage ? tension / springKPerUnitLength : 0.0F;
+		const float sink = (spoolRadiiSq[i] > 0.0F) ? min<float>(spoolFlattening * tension / spoolRadiiSq[i], 0.5F) : 0.0F;
+		flex[i] += (distances[i] - distancesOrigin[i] + flex[i]) * (strain + sink) / (1.0F - sink);
 	}
 }
 
@@ -1032,7 +1063,8 @@ AxesBitmap HangprinterKinematics::MustBeHomedAxes(AxesBitmap axesMoving, bool di
 
 #if HAS_MASS_STORAGE || HAS_SBC_INTERFACE
 
-// Write the parameters to a file, returning true if success
+// Write the parameters to a file, returning true if success.
+// Each line stays within the G-code line limit so that M501 can read it back.
 bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexcept
 {
 	// One parameter per line keeps each command below the G-code line limit
@@ -1073,7 +1105,8 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 		&& writeFloats("M669", 'R', pulleyRadii, numAnchors, "%.3f");
 	if (!ok) return false;
 
-	line.printf("M666 A%u Q%.6f", (unsigned)anchorMode, (double)spoolBuildupFactor);
+	line.printf("M666 A%u Q%.6f K%.6f V%u", (unsigned)anchorMode, (double)spoolBuildupFactor,
+		(double)spoolFlattening, strainedSpoolStorage ? 1u : 0u);
 	const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
 	ok = write()
 		&& writeFloats("M666", 'R', spoolRadii, numAnchors, "%.3f")
