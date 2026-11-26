@@ -120,6 +120,7 @@ public:
 	uint32_t HostMoveStep(bool& moveRead) noexcept;
 	void HostSpin(bool gcodeProgress) noexcept;
 	void ResetHostTiming() noexcept;
+	bool HasPendingHostSegments() const noexcept;
 	uint32_t GetEarliestPendingSegmentRemainingClocks(uint32_t now) const noexcept;
 #else
 	[[noreturn]] void MoveLoop() noexcept;									// Main loop called by the Move task
@@ -422,7 +423,11 @@ public:
 	static constexpr size_t NumStuckDiagnosticWords = 5;									// how many words GetStuckDiagnostics writes
 	void GetStuckDiagnostics(uint32_t *_ecv_array words) const noexcept;					// collect the movement state that explains a stuck task
 
+#if RRF_HOST_BUILD
+	bool NoLiveMovement(size_t msNumber = 0) const noexcept pre(msNumber < NumMovementSystems) { return rings[msNumber].IsIdle() && !HasPendingHostSegments(); }	// Is a move running, or are there any queued or shaped segments pending?
+#else
 	bool NoLiveMovement(size_t msNumber) const noexcept pre(msNumber < NumMovementSystems) { return rings[msNumber].IsIdle(); }		// Is a move running, or are there any queued?
+#endif
 
 	uint32_t GetScheduledMoves(size_t msNumber) const noexcept pre(msNumber < NumMovementSystems) { return rings[msNumber].GetScheduledMoves(); }	// How many moves have been scheduled?
 	uint32_t GetCompletedMoves(size_t msNumber) const noexcept pre(msNumber < NumMovementSystems) { return rings[msNumber].GetCompletedMoves(); }	// How many moves have been completed?
