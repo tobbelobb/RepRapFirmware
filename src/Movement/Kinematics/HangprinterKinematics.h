@@ -84,7 +84,9 @@ private:
 	void Init() noexcept;
 	void Recalc() noexcept;
 	void ForwardTransform(float const distances[HANGPRINTER_MAX_ANCHORS], float machinePos[3]) const noexcept;
-	float MotorPosToLinePos(const int32_t motorPos, size_t axis) const noexcept;
+	float MotorStepsToRelativePayout(const int32_t motorPos, size_t axis) const noexcept;
+	void RoutedLengths(const float pos[3], float lengths[]) const noexcept;
+	float RelativePayoutToMotorSteps(float payout, size_t i) const noexcept;
 	float LineLength(const float pos[3], size_t i, float exit[3]) const noexcept;
 	float LineTurn(const float pos[3], size_t i, const float exit[3], float normal[3]) const noexcept;
 	void LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept;
@@ -186,9 +188,9 @@ private:
 		const float mover[3],
 		const StaticForcesConfig &cfg,
 		StaticForcesResult &out) const noexcept;
-	void FlexDistances(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
+	void PayoutCorrections(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
 	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
-	void FlexDistances(float const machinePos[3],
+	void PayoutCorrections(float const machinePos[3],
 	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 
 

@@ -8,6 +8,7 @@
 #include "HangprinterKinematics.h"
 #include "ForwardWorkspace.h"
 #include "SwivelPulley.h"
+#include "line_transforms.h"
 
 #if SUPPORT_HANGPRINTER
 
@@ -183,8 +184,8 @@ void HangprinterKinematics::Recalc() noexcept
 		float exit[3];
 		distancesOrigin[i] = LineLength(origin, i, exit);
 		attachmentRadiusSq += fsquare(norm(attachments[i]));
-		homeFlex[i] = homeTension[i] / (SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i])
-		                                * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]);
+		homeFlex[i] = hp_span_extension(homeTension[i], SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i]),
+			mechanicalAdvantage[i], linesPerAxis[i]);
 	}
 	invAttachmentRadius = (attachmentRadiusSq > 1.0e-9F) ? fastSqrtf((float)numAnchors / attachmentRadiusSq) : 0.0F;
 
@@ -543,46 +544,20 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 MovementError HangprinterKinematics::CartesianToMotorSteps(const float machinePos[], const float stepsPerMm[],
 													size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[], bool isCoordinated) const noexcept
 {
-	float distances[HANGPRINTER_MAX_ANCHORS];
-	for (size_t i = 0; i < numAnchors; ++i)
-	{
-		float exit[3];
-		distances[i] = LineLength(machinePos, i, exit);
-	}
-
-	float linePos[HANGPRINTER_MAX_ANCHORS];
+	float corrections[HANGPRINTER_MAX_ANCHORS] = {};
+	float routedLengths[HANGPRINTER_MAX_ANCHORS];
+	RoutedLengths(machinePos, routedLengths);
 	if (flexEnabled)
 	{
-		float flex[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-		FlexDistances(machinePos, distances, flex);
-		for (size_t i = 0; i < numAnchors; ++i)
-		{
-			linePos[i] = distances[i] - distancesOrigin[i] + flex[i];
-		}
+		PayoutCorrections(machinePos, routedLengths, corrections);
 	}
-	else
-	{
-		for (size_t i = 0; i < numAnchors; ++i)
-		{
-			linePos[i] = distances[i] - distancesOrigin[i];
-		}
-	}
-
-	MovementError rslt = MovementError::ok;
+	MovementError result = MovementError::ok;
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		if (useConstantSpoolModel[i])
-		{
-			RoundToInt32(rslt, linePos[i] * stepsPerMmAtOrigin[i], motorPos[i]);
-		}
-		else
-		{
-			// This logic should be called LinePosToMotorPos
-			RoundToInt32(rslt, linePos[i] * (k0[i] * k2[i]) / (fastSqrtf(spoolRadiiSq[i] + linePos[i] * k2[i]) + spoolRadii[i]), motorPos[i]);
-		}
+		const float payout = hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
+		RoundToInt32(result, RelativePayoutToMotorSteps(payout, i), motorPos[i]);
 	}
-
-	return rslt;
+	return result;
 }
 
 
@@ -637,7 +612,7 @@ void HangprinterKinematics::LineExits(const float pos[3], float exits[HANGPRINTE
 	}
 }
 
-inline float HangprinterKinematics::MotorPosToLinePos(const int32_t motorPos, size_t axis) const noexcept
+inline float HangprinterKinematics::MotorStepsToRelativePayout(const int32_t motorPos, size_t axis) const noexcept
 {
 	if (useConstantSpoolModel[axis])
 	{
@@ -648,37 +623,49 @@ inline float HangprinterKinematics::MotorPosToLinePos(const int32_t motorPos, si
 }
 
 
-void HangprinterKinematics::FlexDistances(float const machinePos[3],
-                                          float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept {
-	float distances[HANGPRINTER_MAX_ANCHORS];
+float HangprinterKinematics::RelativePayoutToMotorSteps(float payout, size_t i) const noexcept
+{
+	if (useConstantSpoolModel[i])
+	{
+		return payout * stepsPerMmAtOrigin[i];
+	}
+	const float radius = fastSqrtf(spoolRadiiSq[i] + payout * k2[i]);
+	return payout * (k0[i] * k2[i]) / (radius + spoolRadii[i]);
+}
+
+void HangprinterKinematics::RoutedLengths(const float pos[3], float lengths[]) const noexcept
+{
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
 		float exit[3];
-		distances[i] = LineLength(machinePos, i, exit);
+		lengths[i] = LineLength(pos, i, exit);
 	}
-	FlexDistances(machinePos, distances, flex);
+}
+
+void HangprinterKinematics::PayoutCorrections(float const machinePos[3],
+                                          float corrections[HANGPRINTER_MAX_ANCHORS]) const noexcept {
+	float routedLengths[HANGPRINTER_MAX_ANCHORS];
+	RoutedLengths(machinePos, routedLengths);
+	PayoutCorrections(machinePos, routedLengths, corrections);
 }
 
 
-void HangprinterKinematics::FlexDistances(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
-                                          float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept {
-	float springKs[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	for (size_t i = 0; i < numAnchors; ++i) {
-		springKs[i] = SpringK(distances[i] * mechanicalAdvantage[i] + guyWireLengths[i]);
-	}
-
-	float F[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
-	StaticForces(machinePos, F);
+void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float const routedLengths[HANGPRINTER_MAX_ANCHORS],
+                                          float corrections[HANGPRINTER_MAX_ANCHORS]) const noexcept {
+	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
+	StaticForces(machinePos, directionForces);
 
 	for (size_t i = 0; i < numAnchors; ++i) {
 		// Convert per-line stretch to effector distance; steps/mm already includes MA.
-		flex[i] = -F[i] / (springKs[i] * mechanicalAdvantage[i] * mechanicalAdvantage[i] * linesPerAxis[i]) + homeFlex[i];
+		const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
+		corrections[i] = homeFlex[i] - hp_span_extension(directionForces[i], SpringK(springLength), mechanicalAdvantage[i], linesPerAxis[i]);
 		// The drum stores rope at the strain and flattened radius it was wound with, so a motor-side
 		// millimetre carries less rest length. Assume the rope was wound at the current tension.
-		const float tension = F[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
-		const float strain = strainedSpoolStorage ? tension / springKPerUnitLength : 0.0F;
-		const float sink = (spoolRadiiSq[i] > 0.0F) ? min<float>(spoolFlattening * tension / spoolRadiiSq[i], 0.5F) : 0.0F;
-		flex[i] += (distances[i] - distancesOrigin[i] + flex[i]) * (strain + sink) / (1.0F - sink);
+		const float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+		const float windingStrain = strainedSpoolStorage ? tension / springKPerUnitLength : 0.0F;
+		const float radiusLossFraction = (spoolRadiiSq[i] > 0.0F) ? min<float>(spoolFlattening * tension / spoolRadiiSq[i], 0.5F) : 0.0F;
+		const float restPayout = hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
+		corrections[i] += hp_storage_correction(restPayout, windingStrain, radiusLossFraction);
 	}
 }
 
@@ -695,14 +682,14 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 	constexpr float impactStep = 1e-3F;
 
 	if (flexEnabled) {
-		FlexDistances(pos, baseImpact);
+		PayoutCorrections(pos, baseImpact);
 		for (size_t axis = 0; axis < 3; ++axis) {
 			float shifted[3] = { pos[0], pos[1], pos[2] };
 			shifted[axis] += impactStep;
-			FlexDistances(shifted, impactPlus[axis]);
+			PayoutCorrections(shifted, impactPlus[axis]);
 			shifted[axis] = pos[axis];
 			shifted[axis] -= impactStep;
-			FlexDistances(shifted, impactMinus[axis]);
+			PayoutCorrections(shifted, impactMinus[axis]);
 		}
 	}
 
@@ -720,8 +707,7 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 		const float invLen3 = invLen * invLen * invLen;
 
 		const float flex = baseImpact[i];
-		// Pinholes keep the clamped distance, as before swivel pulleys
-		const float foundLinePos = (pulleyRadii[i] > 0.0F ? length : distance) - distancesOrigin[i] + flex;
+		const float foundLinePos = hp_relative_payout(length, distancesOrigin[i], flex);
 		residuals[i] = foundLinePos - linePositions[i];
 
 		if (hessians) {
@@ -956,7 +942,7 @@ void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], cons
 	// Define the line positions the solver should try to find
 	float linePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	for (size_t i = 0; i < numAnchors; ++i) {
-		linePositions[i] = MotorPosToLinePos(motorPos[i], i);
+		linePositions[i] = MotorStepsToRelativePayout(motorPos[i], i);
 	};
 
 	float guess[3] = { 0.0F };
