@@ -4434,9 +4434,9 @@ void GCodes::HandleReply(GCodeBuffer& gb, GCodeResult rslt, const char *_ecv_arr
 void GCodes::HandleReplyPreserveResult(GCodeBuffer& gb, GCodeResult rslt, const char *_ecv_array reply) noexcept
 {
 #if RRF_HOST_BUILD
-	if (gb.IsFileChannel() && rslt == GCodeResult::error)
+	if (rslt == GCodeResult::error)
 	{
-		HostPrintStatus::failed = true;
+		HostPrintStatus::RecordFailure();
 	}
 	if (gb.GetChannel() == GCodeChannel::HTTP)
 	{
@@ -4913,7 +4913,7 @@ void GCodes::StopPrint(GCodeBuffer *_ecv_null gbp, StopPrintReason reason) noexc
 #if RRF_HOST_BUILD
 	if (reason != StopPrintReason::normalCompletion)
 	{
-		HostPrintStatus::failed = true;
+		HostPrintStatus::RecordFailure();
 	}
 #endif
 
