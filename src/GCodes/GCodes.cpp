@@ -45,6 +45,7 @@
 #if RRF_HOST_BUILD
 # include <HostTiming.h>
 # include <src/GCodeInjector.h>
+# include <GCodes/HostPrintStatus.h>
 #endif
 
 #if HAS_SBC_INTERFACE
@@ -4433,6 +4434,10 @@ void GCodes::HandleReply(GCodeBuffer& gb, GCodeResult rslt, const char *_ecv_arr
 void GCodes::HandleReplyPreserveResult(GCodeBuffer& gb, GCodeResult rslt, const char *_ecv_array reply) noexcept
 {
 #if RRF_HOST_BUILD
+	if (gb.IsFileChannel() && rslt == GCodeResult::error)
+	{
+		HostPrintStatus::failed = true;
+	}
 	if (gb.GetChannel() == GCodeChannel::HTTP)
 	{
 		GCodeInjector::Instance().OnResponse(reply);
@@ -4902,6 +4907,13 @@ void GCodes::StopPrint(GCodeBuffer *_ecv_null gbp, StopPrintReason reason) noexc
 		File2GCode()->ClosePrintFile();
 		UnlockAll(*File2GCode());
 # endif
+	}
+#endif
+
+#if RRF_HOST_BUILD
+	if (reason != StopPrintReason::normalCompletion)
+	{
+		HostPrintStatus::failed = true;
 	}
 #endif
 

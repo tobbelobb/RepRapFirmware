@@ -742,7 +742,12 @@ GCodeInputReadResult FileGCodeInput::ReadFromFile(FileData &file) noexcept
 		{
 			// Rewind back to the right position so we can resume at the right position later.
 			// This may be necessary when nested macros are executed.
-			lastFileRead.Seek(lastFileRead.GetPosition() - bytesCached);
+			const FilePosition position = lastFileRead.GetPosition();
+			if (position < bytesCached || !lastFileRead.Seek(position - bytesCached))
+			{
+				Reset();
+				return GCodeInputReadResult::error;
+			}
 		}
 
 		RegularGCodeInput::Reset();

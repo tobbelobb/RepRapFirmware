@@ -247,7 +247,7 @@ bool GCodes::WriteWorkplaceCoordinates(FileStore *f) const noexcept
 	for (size_t cs = 0; cs < NumCoordinateSystems; ++cs)
 	{
 		String<StringLength100> scratchString;
-		scratchString.printf("G10 L2 P%zu", cs + 1);
+		scratchString.printf("G10 L2 P%u", static_cast<unsigned int>(cs + 1));
 		for (size_t axis = 0; axis < numVisibleAxes; ++axis)
 		{
 			scratchString.catf(" %c%.2f", axisLetters[axis], (double)workplaceCoordinates[cs][axis]);
