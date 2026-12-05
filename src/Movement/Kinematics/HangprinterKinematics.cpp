@@ -650,8 +650,20 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3],
 }
 
 
+bool HangprinterKinematics::EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
+                                                size_t count, float corrections[]) const noexcept {
+    if (!flexEnabled || !routes || count != numAnchors || !(springKPerUnitLength > 0)) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (!linesPerAxis[i] || !mechanicalAdvantage[i] ||
+            !hp_valid_sheave_route(routes[i], mechanicalAdvantage[i])) return false;
+    float lengths[HANGPRINTER_MAX_ANCHORS];
+    RoutedLengths(pos, lengths);
+    PayoutCorrections(pos, lengths, corrections, routes);
+    return true;
+}
+
 void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float const routedLengths[HANGPRINTER_MAX_ANCHORS],
-                                          float corrections[HANGPRINTER_MAX_ANCHORS]) const noexcept {
+                                          float corrections[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes) const noexcept {
 	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
 	StaticForces(machinePos, directionForces);
 
@@ -661,7 +673,14 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
 		corrections[i] = homeFlex[i] - hp_span_extension(directionForces[i], SpringK(springLength), mechanicalAdvantage[i], linesPerAxis[i]);
 		// The drum stores rope at the strain and flattened radius it was wound with, so a motor-side
 		// millimetre carries less rest length. Assume the rope was wound at the current tension.
-		const float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+		float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+        if (routes && routes[i].count) {
+            const auto &r = routes[i];
+            const float proximal = hp_proximal_tension(directionForces[i] / linesPerAxis[i],
+                r.carrying_before, r.contacts, r.count);
+            corrections[i] -= (proximal - tension) * guyWireLengths[i] / (springKPerUnitLength * mechanicalAdvantage[i]);
+            tension = proximal;
+        }
 		const float windingStrain = strainedSpoolStorage ? tension / springKPerUnitLength : 0.0F;
 		const float radiusLossFraction = (spoolRadiiSq[i] > 0.0F) ? min<float>(spoolFlattening * tension / spoolRadiiSq[i], 0.5F) : 0.0F;
 		const float restPayout = hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);

@@ -11,6 +11,7 @@
 #include "RoundBedKinematics.h"
 
 #if SUPPORT_HANGPRINTER
+#include "sheave_route.h"
 
 #define HANGPRINTER_DUAL_CAN		(NUM_CAN_PORTS > 1)
 
@@ -65,6 +66,11 @@ public:
 #endif
 	GCodeResult ComputeODrive3TorqueFromForce(DriverId driver, float force_Newton, float& motorTorque_Nm,
 																					bool& positionMode, const StringRef& reply) const noexcept;
+
+    // Read-only evaluation at a supplied contact state. The reference home
+    // uses the configured home tension with equal strand sharing.
+    bool EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
+                              size_t count, float corrections[]) const noexcept;
 
 protected:
 	DECLARE_OBJECT_MODEL_WITH_ARRAYS
@@ -189,7 +195,7 @@ private:
 		const StaticForcesConfig &cfg,
 		StaticForcesResult &out) const noexcept;
 	void PayoutCorrections(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
-	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr) const noexcept;
 	void PayoutCorrections(float const machinePos[3],
 	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 
