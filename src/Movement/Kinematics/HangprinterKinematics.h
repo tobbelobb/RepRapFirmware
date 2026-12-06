@@ -11,6 +11,7 @@
 #include "RoundBedKinematics.h"
 
 #if SUPPORT_HANGPRINTER
+#include "sheave_route.h"
 
 #define HANGPRINTER_DUAL_CAN		(NUM_CAN_PORTS > 1)
 
@@ -66,11 +67,19 @@ public:
 	GCodeResult ComputeODrive3TorqueFromForce(DriverId driver, float force_Newton, float& motorTorque_Nm,
 																					bool& positionMode, const StringRef& reply) const noexcept;
 
+    // Read-only evaluation at a supplied contact state. The reference home
+    // uses the configured home tension with equal strand sharing.
+    bool EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
+                              size_t count, float corrections[]) const noexcept;
+    bool ReconstructAtSheaveState(const int32_t motorPos[], const hp_sheave_route routes[],
+                                  size_t count, float pos[]) const noexcept;
+
 protected:
 	DECLARE_OBJECT_MODEL_WITH_ARRAYS
 
 
 private:
+	bool ValidSheaveState(const hp_sheave_route routes[], size_t count) const noexcept;
 	static KinematicsTypeDescriptor hangprinterKinematicsDescriptor;
 
 	enum class FlexAlgorithm : uint8_t { None = 0, Qp = 1, Tikhonov = 2 };
@@ -189,9 +198,9 @@ private:
 		const StaticForcesConfig &cfg,
 		StaticForcesResult &out) const noexcept;
 	void PayoutCorrections(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
-	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr) const noexcept;
 	void PayoutCorrections(float const machinePos[3],
-	                   float flex[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr) const noexcept;
 
 
 	struct SolverResult {
@@ -209,14 +218,14 @@ private:
 	                              float const pos[3],
 	                              float residuals[HANGPRINTER_MAX_ANCHORS],
 	                              float jacobian[HANGPRINTER_MAX_ANCHORS][3],
-	                              float (*hessians)[3][3] = nullptr) const noexcept;
+	                              float (*hessians)[3][3] = nullptr, const hp_sheave_route *routes = nullptr) const noexcept;
 
 	SolverResult SolveHybrid(const float linePositions[HANGPRINTER_MAX_ANCHORS],
 	                         float initial[3],
 	                         float eta,
 	                         float tol,
 	                         size_t halleyIters,
-	                         size_t maxIters) const noexcept;
+	                         size_t maxIters, const hp_sheave_route *routes = nullptr) const noexcept;
 
 #if HANGPRINTER_DUAL_CAN
 	// Some CAN helpers

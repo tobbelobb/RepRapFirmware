@@ -643,15 +643,38 @@ void HangprinterKinematics::RoutedLengths(const float pos[3], float lengths[]) c
 }
 
 void HangprinterKinematics::PayoutCorrections(float const machinePos[3],
-                                          float corrections[HANGPRINTER_MAX_ANCHORS]) const noexcept {
+                                          float corrections[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes) const noexcept {
 	float routedLengths[HANGPRINTER_MAX_ANCHORS];
 	RoutedLengths(machinePos, routedLengths);
-	PayoutCorrections(machinePos, routedLengths, corrections);
+	PayoutCorrections(machinePos, routedLengths, corrections, routes);
 }
 
 
+bool HangprinterKinematics::ValidSheaveState(const hp_sheave_route routes[], size_t count) const noexcept {
+    if (!flexEnabled || !routes || count != numAnchors || !(springKPerUnitLength > 0)) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (!linesPerAxis[i] || !mechanicalAdvantage[i] ||
+            !hp_valid_sheave_route(routes[i], mechanicalAdvantage[i])) return false;
+    return true;
+}
+
+bool HangprinterKinematics::EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
+                                                size_t count, float corrections[]) const noexcept {
+    if (!pos || !corrections || !ValidSheaveState(routes, count)) return false;
+    for (size_t j = 0; j < 3; ++j)
+        if (!std::isfinite(pos[j])) return false;
+    float lengths[HANGPRINTER_MAX_ANCHORS];
+    RoutedLengths(pos, lengths);
+    for (size_t i = 0; i < count; ++i)
+        if (!std::isfinite(lengths[i])) return false;
+    PayoutCorrections(pos, lengths, corrections, routes);
+    for (size_t i = 0; i < count; ++i)
+        if (!std::isfinite(corrections[i])) return false;
+    return true;
+}
+
 void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float const routedLengths[HANGPRINTER_MAX_ANCHORS],
-                                          float corrections[HANGPRINTER_MAX_ANCHORS]) const noexcept {
+                                          float corrections[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes) const noexcept {
 	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
 	StaticForces(machinePos, directionForces);
 
@@ -661,7 +684,14 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
 		corrections[i] = homeFlex[i] - hp_span_extension(directionForces[i], SpringK(springLength), mechanicalAdvantage[i], linesPerAxis[i]);
 		// The drum stores rope at the strain and flattened radius it was wound with, so a motor-side
 		// millimetre carries less rest length. Assume the rope was wound at the current tension.
-		const float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+		float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+        if (routes && routes[i].count) {
+            const auto &r = routes[i];
+            const float proximal = hp_proximal_tension(directionForces[i] / linesPerAxis[i],
+                r.carrying_before, r.contacts, r.count);
+            corrections[i] -= (proximal - tension) * guyWireLengths[i] / (springKPerUnitLength * mechanicalAdvantage[i]);
+            tension = proximal;
+        }
 		const float windingStrain = strainedSpoolStorage ? tension / springKPerUnitLength : 0.0F;
 		const float radiusLossFraction = (spoolRadiiSq[i] > 0.0F) ? min<float>(spoolFlattening * tension / spoolRadiiSq[i], 0.5F) : 0.0F;
 		const float restPayout = hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
@@ -675,21 +705,21 @@ float HangprinterKinematics::ResidualsAndDerivatives(
                                      float const pos[3],
                                      float residuals[HANGPRINTER_MAX_ANCHORS],
                                      float jacobian[HANGPRINTER_MAX_ANCHORS][3],
-                                     float (*hessians)[3][3]) const noexcept {
+                                     float (*hessians)[3][3], const hp_sheave_route *routes) const noexcept {
 	float baseImpact[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float impactPlus[3][HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float impactMinus[3][HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	constexpr float impactStep = 1e-3F;
 
 	if (flexEnabled) {
-		PayoutCorrections(pos, baseImpact);
+		PayoutCorrections(pos, baseImpact, routes);
 		for (size_t axis = 0; axis < 3; ++axis) {
 			float shifted[3] = { pos[0], pos[1], pos[2] };
 			shifted[axis] += impactStep;
-			PayoutCorrections(shifted, impactPlus[axis]);
+			PayoutCorrections(shifted, impactPlus[axis], routes);
 			shifted[axis] = pos[axis];
 			shifted[axis] -= impactStep;
-			PayoutCorrections(shifted, impactMinus[axis]);
+			PayoutCorrections(shifted, impactMinus[axis], routes);
 		}
 	}
 
@@ -789,7 +819,7 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
                                       float eta,
                                       float tol,
                                       size_t halleyIters,
-                                      size_t maxIters) const noexcept {
+                                      size_t maxIters, const hp_sheave_route *routes) const noexcept {
 	SolverResult result{};
 	result.pos[0] = initial[0];
 	result.pos[1] = initial[1];
@@ -806,12 +836,12 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
     float residuals0[HANGPRINTER_MAX_ANCHORS], J0[HANGPRINTER_MAX_ANCHORS][3];
     double initialPos[3]={initial[0],initial[1],initial[2]};
     result.cost=hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,initialPos)
-        ? ResidualsAndDerivatives(linePositions,initial,residuals0,J0,nullptr)
+        ? ResidualsAndDerivatives(linePositions,initial,residuals0,J0,nullptr, routes)
         : std::numeric_limits<float>::infinity();
     for (int i=0;i<candidateCount;++i) {
         if (!hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,candidates[i])) continue;
         float trial[3]={(float)candidates[i][0],(float)candidates[i][1],(float)candidates[i][2]};
-        float cost=ResidualsAndDerivatives(linePositions,trial,residuals0,J0,nullptr);
+        float cost=ResidualsAndDerivatives(linePositions,trial,residuals0,J0,nullptr, routes);
         if (cost<result.cost) { result.cost=cost;for (int j=0;j<3;++j) result.pos[j]=trial[j]; }
     }
     if (!std::isfinite(result.cost)) return result;
@@ -820,7 +850,7 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
 		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 		float J[HANGPRINTER_MAX_ANCHORS][3];
 		float H[HANGPRINTER_MAX_ANCHORS][3][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, H);
+		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, H, routes);
 
 		float Jbar[HANGPRINTER_MAX_ANCHORS][3];
 		{
@@ -882,7 +912,7 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
 	for (; iter < maxIters && !result.converged; ++iter) {
 		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 		float J[HANGPRINTER_MAX_ANCHORS][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, nullptr);
+		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, nullptr, routes);
 
 		float JTJ[3][3];
 		float grad[3];
@@ -913,7 +943,7 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
 	{
 		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 		float Jtmp[HANGPRINTER_MAX_ANCHORS][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, Jtmp, nullptr);
+		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, Jtmp, nullptr, routes);
 	}
     double finalPosition[3]={result.pos[0],result.pos[1],result.pos[2]};
     if (!hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,finalPosition)) result.converged=false;
@@ -939,6 +969,14 @@ void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], cons
 		flexChangePending = false;
 	}
 
+    ReconstructAtSheaveState(motorPos, nullptr, 0, machinePos);
+}
+
+// A null state selects the ordinary frictionless position reconstruction.
+bool HangprinterKinematics::ReconstructAtSheaveState(const int32_t motorPos[], const hp_sheave_route routes[],
+                                                     size_t count, float machinePos[]) const noexcept {
+    if (!motorPos || !machinePos) return false;
+    if ((routes || count) && !ValidSheaveState(routes, count)) return false;
 	// Define the line positions the solver should try to find
 	float linePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	for (size_t i = 0; i < numAnchors; ++i) {
@@ -946,13 +984,15 @@ void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], cons
 	};
 
 	float guess[3] = { 0.0F };
-	SolverResult const res = SolveHybrid(linePositions, guess, 1e-3F, 1e-3F, 3, 30);
-	if (!res.converged || res.cost > 10.0F) {
-		return;
+	SolverResult const res = SolveHybrid(linePositions, guess, 1e-3F, 1e-3F, 3, 30, routes);
+	if (!res.converged || !std::isfinite(res.cost) || res.cost > 10.0F
+	    || !std::isfinite(res.pos[0]) || !std::isfinite(res.pos[1]) || !std::isfinite(res.pos[2])) {
+		return false;
 	}
 	machinePos[0] = res.pos[0];
 	machinePos[1] = res.pos[1];
 	machinePos[2] = res.pos[2];
+	return true;
 }
 
 // End of forward kinematics stuff
