@@ -660,10 +660,16 @@ bool HangprinterKinematics::ValidSheaveState(const hp_sheave_route routes[], siz
 
 bool HangprinterKinematics::EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
                                                 size_t count, float corrections[]) const noexcept {
-    if (!ValidSheaveState(routes, count)) return false;
+    if (!pos || !corrections || !ValidSheaveState(routes, count)) return false;
+    for (size_t j = 0; j < 3; ++j)
+        if (!std::isfinite(pos[j])) return false;
     float lengths[HANGPRINTER_MAX_ANCHORS];
     RoutedLengths(pos, lengths);
+    for (size_t i = 0; i < count; ++i)
+        if (!std::isfinite(lengths[i])) return false;
     PayoutCorrections(pos, lengths, corrections, routes);
+    for (size_t i = 0; i < count; ++i)
+        if (!std::isfinite(corrections[i])) return false;
     return true;
 }
 
@@ -969,6 +975,7 @@ void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], cons
 // A null state selects the ordinary frictionless position reconstruction.
 bool HangprinterKinematics::ReconstructAtSheaveState(const int32_t motorPos[], const hp_sheave_route routes[],
                                                      size_t count, float machinePos[]) const noexcept {
+    if (!motorPos || !machinePos) return false;
     if ((routes || count) && !ValidSheaveState(routes, count)) return false;
 	// Define the line positions the solver should try to find
 	float linePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
@@ -978,7 +985,8 @@ bool HangprinterKinematics::ReconstructAtSheaveState(const int32_t motorPos[], c
 
 	float guess[3] = { 0.0F };
 	SolverResult const res = SolveHybrid(linePositions, guess, 1e-3F, 1e-3F, 3, 30, routes);
-	if (!res.converged || res.cost > 10.0F) {
+	if (!res.converged || !std::isfinite(res.cost) || res.cost > 10.0F
+	    || !std::isfinite(res.pos[0]) || !std::isfinite(res.pos[1]) || !std::isfinite(res.pos[2])) {
 		return false;
 	}
 	machinePos[0] = res.pos[0];
