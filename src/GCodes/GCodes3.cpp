@@ -121,8 +121,7 @@ GCodeResult GCodes::SetPositions(GCodeBuffer& gb, const StringRef& reply) THROWS
 			ToolOffsetInverseTransform(ms);					// make sure the limits are reflected in the user position
 		}
 
-		const bool isHomingSequence = toBeHomed.IsNonEmpty();
-		ms.SetNewPositionOfOwnedAxes(axesIncluded, isHomingSequence);
+		ms.SetNewPositionOfOwnedAxes(axesIncluded);
 		if (!IsSimulating())
 		{
 			axesHomed |= reprap.GetMove().GetKinematics().AxesAssumedHomed(axesIncluded);

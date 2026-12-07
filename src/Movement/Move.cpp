@@ -1538,16 +1538,6 @@ void Move::CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_tr
 	kinematics->CommitExecutedMove(motorPos, transition, reprap.GetGCodes().GetTotalAxes());
 }
 
-void Move::OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept
-{
-	kinematics->OnPhysicalStateInitPreTransform(homedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
-}
-
-void Move::OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept
-{
-	kinematics->OnPhysicalStateInitPostTransform(homedAxes, machinePos, endpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
-}
-
 void Move::OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[MaxAxes]) noexcept
 {
 	kinematics->OnCoordinatesRebased(rebasedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());

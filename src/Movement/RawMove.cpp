@@ -437,8 +437,10 @@ void MovementState::InitObjectCancellation() noexcept
 	currentObjectCancelled = printingJustResumed = false;
 }
 
-// Set the motor positions to where the machine coordinates say they should be
-void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes, bool resetPhysicalState) noexcept
+// Set the motor positions to where the machine coordinates say they should be.
+// Ordinary homing and G92 both only rebase software coordinates; physical drum history
+// and uncertainty must remain intact unless explicitly initialized via M666 D1.
+void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes) noexcept
 {
 	// First apply any skew compensation
 	float ncoords[MaxAxes];
@@ -446,14 +448,7 @@ void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes, bool resetPh
 	Move& move = reprap.GetMove();
 	move.AxisAndBedTransform(ncoords, currentTool, true);
 
-	if (resetPhysicalState)
-	{
-		move.OnPhysicalStateInitPreTransform(homedAxes, ncoords);
-	}
-	else
-	{
-		move.OnCoordinatesRebased(homedAxes, ncoords);
-	}
+	move.OnCoordinatesRebased(homedAxes, ncoords);
 
 	// Now convert those coordinates to motor positions
 	int32_t endpoints[MaxAxesPlusExtruders];
@@ -465,10 +460,6 @@ void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes, bool resetPh
 
 	// Update the motor endpoints in the DDA ring, in the DMs, and in lastKnownEndpoints
 	ChangeEndpointsAfterHoming(raw.logicalDrivesOwned, endpoints);
-	if (resetPhysicalState)
-	{
-		move.OnPhysicalStateInitPostTransform(homedAxes, ncoords, endpoints);
-	}
 }
 
 // Fetch lastKnownEndpoints from the motors for our owned drives and update the endpoints in our DDA ring

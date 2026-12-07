@@ -44,14 +44,14 @@ public:
 	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
 	void BeginReplayPlannedState() noexcept override;
 	void ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
-	void OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
-	void OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
 	void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
 	void OnSimulationModeChanged(SimulationMode simMode) noexcept override;
+	// Explicit physical storage initialization (M666 D1): requires standstill and uniform drums at M666 T preload.
+	void InitializePhysicalStorageState(const float machinePos[] = nullptr, const int32_t endpoints[] = nullptr) noexcept;
 	void MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept override;
 	bool SupportsAutoCalibration() const noexcept override { return true; }
 	bool IsReachable(float axesCoords[MaxAxes], AxesBitmap axes) const noexcept override;
-	void SetCalibrationDefaults() noexcept override { Init(); }
+	void SetCalibrationDefaults() noexcept override { Init(false); }
 #if HAS_MASS_STORAGE || HAS_SBC_INTERFACE
 	bool WriteCalibrationParameters(FileStore *f) const noexcept override;
 #endif
@@ -109,7 +109,7 @@ private:
 
 	HangprinterKinematics() noexcept;
 
-	void Init() noexcept;
+	void Init(bool initializePhysicalState = true) noexcept;
 	void Recalc() noexcept;
 	void ForwardTransform(float const distances[HANGPRINTER_MAX_ANCHORS], float machinePos[3]) const noexcept;
 	float MotorStepsToRelativePayout(const int32_t motorPos, size_t axis) const noexcept;
@@ -187,17 +187,23 @@ private:
 	hp_physics_state executedState{};
 	hp_physics_state plannedState{};
 	uint32_t physicsGeneration = 1u;
+	bool executedHasMotion = false;
+	bool plannedHasMotion = false;
 
 	bool HasSpoolPhysicsConfigured() const noexcept;
 	bool IsSpoolHistoryTracked() const noexcept;
 	bool IsSpoolHistoryCompensated() const noexcept;
 	bool IsSpoolHistoryActive() const noexcept;
 	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
+	bool HasAccumulatedPhysicalHistory(const hp_physics_state& state, bool hasMotion) const noexcept;
 	void ComputeHomeOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 	hp_physics_state MakeHomePhysicsState(uint32_t generation) const noexcept;
 	void ResetPhysicsStatesToOrigin() noexcept;
+	void SyncSinglePhysicsStateFlags(hp_physics_state& st, size_t oldNumAxes) const noexcept;
 	void SyncPhysicsActiveFlags() noexcept;
-	void ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
+	void ApplyParameterChangeToPhysicsStates(size_t oldNumAnchors, bool oldTracked, bool storageLawChanged, bool stepScaleChanged) noexcept;
+	void RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[]) const noexcept;
+	bool ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
 
 	float SpringK(float const springLength) const noexcept;
 	void StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept;
