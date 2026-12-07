@@ -129,8 +129,9 @@ public:
 	virtual void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept { }
 	virtual void BeginReplayPlannedState() noexcept { }
 	virtual void ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept { }
-	virtual void OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
-	virtual void OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
+	virtual void OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
+	virtual void OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
+	virtual void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
 	virtual void OnSimulationModeChanged(SimulationMode simMode) noexcept { }
 
 	// Convert motor positions (measured in steps from reference position) to Cartesian coordinates

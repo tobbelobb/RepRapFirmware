@@ -398,8 +398,9 @@ public:
 	void PlanRawMotorMove(const int32_t motorPos[MaxAxes], hp_physics_move_transition& transition) const noexcept;
 	void CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
 	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
-	void OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept;
-	void OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept;
+	void OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept;
+	void OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept;
+	void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[MaxAxes]) noexcept;
 	void MotorStepsToCartesian(const int32_t motorPos[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept;
 																							// Convert motor coordinates to machine coordinates
 	const char *_ecv_array GetGeometryString() const noexcept { return kinematics->GetName(); }

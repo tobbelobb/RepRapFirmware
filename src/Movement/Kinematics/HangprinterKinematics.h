@@ -44,8 +44,9 @@ public:
 	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
 	void BeginReplayPlannedState() noexcept override;
 	void ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
-	void OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
-	void OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
+	void OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
+	void OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
+	void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
 	void OnSimulationModeChanged(SimulationMode simMode) noexcept override;
 	void MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept override;
 	bool SupportsAutoCalibration() const noexcept override { return true; }
@@ -188,6 +189,8 @@ private:
 	uint32_t physicsGeneration = 1u;
 
 	bool HasSpoolPhysicsConfigured() const noexcept;
+	bool IsSpoolHistoryTracked() const noexcept;
+	bool IsSpoolHistoryCompensated() const noexcept;
 	bool IsSpoolHistoryActive() const noexcept;
 	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
 	void ComputeHomeOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;

@@ -48,6 +48,29 @@ constexpr ObjectModelArrayTableEntry HangprinterKinematics::objectModelArrayTabl
 		nullptr,					// no lock needed
 		[] (const ObjectModel *self, const ObjectExplorationContext&) noexcept -> size_t { return HANGPRINTER_MAX_ANCHORS; },
 		[] (const ObjectModel *self, ObjectExplorationContext& context) noexcept -> ExpressionValue { return ExpressionValue(self, 0, true); }
+	},
+	// 2. Spool coil counts per anchor
+	{
+		nullptr,					// no lock needed
+		[] (const ObjectModel *self, const ObjectExplorationContext&) noexcept -> size_t { return ((const HangprinterKinematics *)self)->numAnchors; },
+		[] (const ObjectModel *self, ObjectExplorationContext& context) noexcept -> ExpressionValue {
+			const auto *hk = (const HangprinterKinematics *)self;
+			const size_t idx = context.GetLastIndex();
+			return ExpressionValue((int32_t)((idx < (size_t)HP_PHYSICS_MAX_AXES) ? hk->executedState.spool[idx].count : 0u));
+		}
+	},
+	// 3. Spool storage correction (rest_mm - enc_mm) per anchor in mm
+	{
+		nullptr,					// no lock needed
+		[] (const ObjectModel *self, const ObjectExplorationContext&) noexcept -> size_t { return ((const HangprinterKinematics *)self)->numAnchors; },
+		[] (const ObjectModel *self, ObjectExplorationContext& context) noexcept -> ExpressionValue {
+			const auto *hk = (const HangprinterKinematics *)self;
+			const size_t idx = context.GetLastIndex();
+			const float corr = (idx < (size_t)HP_PHYSICS_MAX_AXES)
+				? (float)(hk->executedState.spool[idx].rest_mm - hk->executedState.spool[idx].enc_mm)
+				: 0.0F;
+			return ExpressionValue(corr, 4);
+		}
 	}
 };
 
@@ -59,11 +82,14 @@ constexpr ObjectModelTableEntry HangprinterKinematics::objectModelTable[] =
 {
 	// Within each group, these entries must be in alphabetical order
 	// 0. kinematics members
-	{ "anchors",		OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 1), ObjectModelEntryFlags::none },
-	{ "printRadius",	OBJECT_MODEL_FUNC(self->printRadius, 1), 					ObjectModelEntryFlags::none },
+	{ "anchors",			OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 1), ObjectModelEntryFlags::none },
+	{ "printRadius",		OBJECT_MODEL_FUNC(self->printRadius, 1), 					ObjectModelEntryFlags::none },
+	{ "spoolCoils",			OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 2), ObjectModelEntryFlags::live },
+	{ "spoolCorrection",	OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 3), ObjectModelEntryFlags::live },
+	{ "spoolUncertain",		OBJECT_MODEL_FUNC((self->executedState.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) != 0), ObjectModelEntryFlags::live },
 };
 
-constexpr uint8_t HangprinterKinematics::objectModelTableDescriptor[] = { 1, 2 };
+constexpr uint8_t HangprinterKinematics::objectModelTableDescriptor[] = { 1, 5 };
 
 DEFINE_GET_OBJECT_MODEL_TABLE_WITH_PARENT(HangprinterKinematics, RoundBedKinematics)
 
@@ -162,9 +188,19 @@ bool HangprinterKinematics::HasSpoolPhysicsConfigured() const noexcept
 		&& springKPerUnitLength > 0.0F;
 }
 
-bool HangprinterKinematics::IsSpoolHistoryActive() const noexcept
+bool HangprinterKinematics::IsSpoolHistoryTracked() const noexcept
+{
+	return HasSpoolPhysicsConfigured();
+}
+
+bool HangprinterKinematics::IsSpoolHistoryCompensated() const noexcept
 {
 	return flexEnabled && HasSpoolPhysicsConfigured();
+}
+
+bool HangprinterKinematics::IsSpoolHistoryActive() const noexcept
+{
+	return IsSpoolHistoryCompensated();
 }
 
 bool HangprinterKinematics::ValidPhysicsState(const hp_physics_state& state) const noexcept
@@ -221,7 +257,7 @@ hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation
 	hp_physics_state st{};
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
 	ComputeHomeOmr(omr0);
-	const uint32_t flags = IsSpoolHistoryActive() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	const uint32_t flags = IsSpoolHistoryTracked() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	hp_physics_state_init_home(&st, (uint16_t)numAnchors, flags, omr0, generation);
 	return st;
 }
@@ -239,12 +275,12 @@ void HangprinterKinematics::ResetPhysicsStatesToOrigin() noexcept
 
 void HangprinterKinematics::SyncPhysicsActiveFlags() noexcept
 {
-	const int active = IsSpoolHistoryActive() ? 1 : 0;
+	const int tracked = IsSpoolHistoryTracked() ? 1 : 0;
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
 	ComputeHomeOmr(omr0);
 	for (hp_physics_state *st : { &executedState, &plannedState })
 	{
-		hp_physics_state_set_spool_active(st, active);
+		hp_physics_state_set_spool_active(st, tracked);
 		for (size_t i = 0; i < numAnchors && i < (size_t)HP_PHYSICS_MAX_AXES; ++i)
 		{
 			st->spool[i].omr_init = omr0[i];
@@ -266,25 +302,12 @@ void HangprinterKinematics::ApplyMotorCommit(hp_physics_state& state, const int3
 	{
 		encMm[i] = (double)MotorStepsToRelativePayout(motorPos[i], i);
 	}
-	const int currentActive = IsSpoolHistoryActive() ? 1 : 0;
-	if (!(transition.active_flags & (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY))
-	{
-		for (size_t i = 0; i < limit; ++i)
-		{
-			if (std::isfinite(encMm[i]))
-			{
-				state.spool[i].enc_mm = encMm[i];
-				state.spool[i].rest_mm = encMm[i];
-				state.spool[i].count = 0u;
-			}
-		}
-	}
-	else
+	if ((transition.active_flags & (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY) != 0u)
 	{
 		hp_physics_state_set_spool_active(&state, 1);
-		(void)hp_physics_state_commit_enc(&state, encMm, &transition);
 	}
-	hp_physics_state_set_spool_active(&state, currentActive);
+	(void)hp_physics_state_commit_enc(&state, encMm, &transition);
+	hp_physics_state_set_spool_active(&state, IsSpoolHistoryTracked() ? 1 : 0);
 }
 
 static inline float hyp3(float const a[3], float const b[3]) {
@@ -551,6 +574,9 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		gb.TryGetBValue('B', ignoreGravity, geometryParamSeen);
 		gb.TryGetBValue('P', ignorePretension, geometryParamSeen);
+		bool resetDrumState = false;
+		bool seenDrumReset = false;
+		gb.TryGetBValue('D', resetDrumState, seenDrumReset);
 		// Assign the spool model only after every other value parsed and validated.
 		if (springSeen && !error)
 		{
@@ -567,13 +593,20 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		if (geometryParamSeen || seenFlexParam)
 		{
 			Recalc();
-			if (geometryParamSeen)
+			if (geometryParamSeen || (seenDrumReset && resetDrumState))
 			{
 				ResetPhysicsStatesToOrigin();
 			}
 			else
 			{
 				SyncPhysicsActiveFlags();
+			}
+		}
+		else if (seenDrumReset)
+		{
+			if (resetDrumState)
+			{
+				ResetPhysicsStatesToOrigin();
 			}
 		}
 		else
@@ -699,24 +732,37 @@ MovementError HangprinterKinematics::PlanMove(const float machinePos[], const fl
 	float routedLengths[HANGPRINTER_MAX_ANCHORS];
 	double omrNow[HANGPRINTER_MAX_ANCHORS] = {};
 	RoutedLengths(machinePos, routedLengths);
+	const bool histTracked = IsSpoolHistoryTracked();
 	if (flexEnabled)
 	{
 		PayoutCorrections(machinePos, routedLengths, corrections, nullptr, &plannedState, omrNow);
 	}
+	else if (histTracked)
+	{
+		float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+		StaticForces(machinePos, directionForces);
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			const float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
+			omrNow[i] = hp_spool_one_minus_rho_strand((double)tension, (double)spoolRadii[i],
+													  (double)spoolFlattening, strainedSpoolStorage ? 1 : 0,
+													  (double)springKPerUnitLength);
+		}
+	}
 	MovementError result = MovementError::ok;
-	const bool histActive = IsSpoolHistoryActive();
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
 		const float payout = hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
 		RoundToInt32(result, RelativePayoutToMotorSteps(payout, i), motorPos[i]);
-		transition.winding_omr[i] = histActive ? (float)omrNow[i] : 0.0F;
+		transition.winding_omr[i] = (histTracked && std::isfinite(omrNow[i]))
+			? (float)hp_spool_clamp_omr(omrNow[i]) : 0.0F;
 	}
 	if (result != MovementError::ok)
 	{
 		hp_physics_transition_clear(&transition);
 		return result;
 	}
-	transition.active_flags = histActive ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	transition.active_flags = histTracked ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	transition.generation = plannedState.generation;
 	transition.num_axes = (uint16_t)numAnchors;
 	transition.valid = 1u;
@@ -728,25 +774,27 @@ void HangprinterKinematics::PlanRawMotorMove(const int32_t motorPos[], const flo
 											 hp_physics_move_transition& transition) const noexcept
 {
 	hp_physics_transition_clear(&transition);
-	const bool histActive = IsSpoolHistoryActive();
-	transition.active_flags = histActive ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	const bool histTracked = IsSpoolHistoryTracked();
+	transition.active_flags = histTracked ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	transition.generation = plannedState.generation;
 	transition.num_axes = (uint16_t)numAnchors;
 	transition.valid = 1u;
-	if (!histActive)
+	if (!histTracked)
 	{
 		return;
 	}
 	float endPos[MaxAxes] = { 0.0F };
 	float forces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	bool haveForces = false;
-	if (ReconstructAtPhysicsState(motorPos, plannedState, endPos))
+	if (ReconstructAtPhysicsState(motorPos, plannedState, endPos)
+		&& IsReachable(endPos, AxesBitmap::MakeLowestNBits(3)))
 	{
-		if (IsReachable(endPos, AxesBitmap::MakeLowestNBits(3)))
-		{
-			StaticForces(endPos, forces);
-			haveForces = true;
-		}
+		StaticForces(endPos, forces);
+		haveForces = true;
+	}
+	else
+	{
+		transition.active_flags |= (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN;
 	}
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
@@ -756,7 +804,15 @@ void HangprinterKinematics::PlanRawMotorMove(const int32_t motorPos[], const flo
 												 (double)linesPerAxis[i], (double)spoolRadii[i],
 												 (double)spoolFlattening, strainedSpoolStorage ? 1 : 0,
 												 (double)springKPerUnitLength);
-			transition.winding_omr[i] = std::isfinite(omr) ? (float)omr : (float)plannedState.spool[i].omr_init;
+			if (std::isfinite(omr))
+			{
+				transition.winding_omr[i] = (float)omr;
+			}
+			else
+			{
+				transition.winding_omr[i] = (float)plannedState.spool[i].omr_init;
+				transition.active_flags |= (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN;
+			}
 		}
 		else
 		{
@@ -786,8 +842,8 @@ void HangprinterKinematics::ReplayPlannedMove(const int32_t motorPos[], const hp
 	ApplyMotorCommit(plannedState, motorPos, transition);
 }
 
-void HangprinterKinematics::OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[],
-													size_t numVisibleAxes, size_t numTotalAxes) noexcept
+void HangprinterKinematics::OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[],
+															size_t numVisibleAxes, size_t numTotalAxes) noexcept
 {
 	if ((homedAxes & XyzAxes) != XyzAxes)
 	{
@@ -804,8 +860,8 @@ void HangprinterKinematics::OnAxesHomedPreTransform(AxesBitmap homedAxes, const 
 	}
 }
 
-void HangprinterKinematics::OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[],
-													 const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept
+void HangprinterKinematics::OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[],
+															 const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept
 {
 	if ((homedAxes & XyzAxes) != XyzAxes || !endpoints)
 	{
@@ -825,11 +881,12 @@ void HangprinterKinematics::OnAxesHomedPostTransform(AxesBitmap homedAxes, const
 		return;
 	}
 	hp_physics_move_transition tr{};
-	tr.active_flags = IsSpoolHistoryActive() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	const bool histTracked = IsSpoolHistoryTracked();
+	tr.active_flags = histTracked ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	tr.generation = plannedState.generation;
 	tr.num_axes = (uint16_t)numAnchors;
 	tr.valid = 1u;
-	if (IsSpoolHistoryActive())
+	if (histTracked)
 	{
 		float forces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 		StaticForces(machinePos, forces);
@@ -846,6 +903,49 @@ void HangprinterKinematics::OnAxesHomedPostTransform(AxesBitmap homedAxes, const
 	if (!reprap.GetMove().IsSimulating())
 	{
 		ApplyMotorCommit(executedState, endpoints, tr);
+	}
+}
+
+void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[],
+												 size_t numVisibleAxes, size_t numTotalAxes) noexcept
+{
+	if (!machinePos || numVisibleAxes < 3)
+	{
+		return;
+	}
+	float routedLengths[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	RoutedLengths(machinePos, routedLengths);
+	const size_t limit = min<size_t>(numAnchors, (size_t)HP_PHYSICS_MAX_AXES);
+	double targetValues[HANGPRINTER_MAX_ANCHORS] = {};
+	const bool useRest = flexEnabled && (springKPerUnitLength > 0.0F);
+	if (useRest)
+	{
+		float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+		StaticForces(machinePos, directionForces);
+		for (size_t i = 0; i < limit; ++i)
+		{
+			const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
+			const float elastic = homeFlex[i] - hp_span_extension(directionForces[i], SpringK(springLength),
+																  mechanicalAdvantage[i], linesPerAxis[i]);
+			targetValues[i] = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], elastic);
+		}
+		(void)hp_physics_state_rebase_rest(&plannedState, targetValues);
+		if (!reprap.GetMove().IsSimulating())
+		{
+			(void)hp_physics_state_rebase_rest(&executedState, targetValues);
+		}
+	}
+	else
+	{
+		for (size_t i = 0; i < limit; ++i)
+		{
+			targetValues[i] = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], 0.0F);
+		}
+		(void)hp_physics_state_rebase_enc(&plannedState, targetValues);
+		if (!reprap.GetMove().IsSimulating())
+		{
+			(void)hp_physics_state_rebase_enc(&executedState, targetValues);
+		}
 	}
 }
 
@@ -989,7 +1089,8 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
 	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
 	StaticForces(machinePos, directionForces);
 	const hp_physics_state *st = state ? state : &plannedState;
-	const bool historyActive = IsSpoolHistoryActive();
+	const bool historyTracked = IsSpoolHistoryTracked();
+	const bool historyCompensated = IsSpoolHistoryCompensated();
 
 	for (size_t i = 0; i < numAnchors; ++i) {
 		// Convert per-line stretch to effector distance; steps/mm already includes MA.
@@ -1003,14 +1104,14 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
             corrections[i] -= (proximal - tension) * guyWireLengths[i] / (springKPerUnitLength * mechanicalAdvantage[i]);
             tension = proximal;
         }
-		const double omrNow = historyActive
+		const double omrNow = historyTracked
 			? hp_spool_one_minus_rho_strand((double)tension, (double)spoolRadii[i], (double)spoolFlattening,
 											strainedSpoolStorage ? 1 : 0, (double)springKPerUnitLength)
 			: 0.0;
 		if (outOmr != nullptr) {
 			outOmr[i] = omrNow;
 		}
-		if (historyActive) {
+		if (historyCompensated) {
 			const double restPayout = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
 			const double encTarget = hp_spool_preview_enc(&st->spool[i], restPayout, omrNow);
 			corrections[i] += (float)(encTarget - restPayout);

@@ -1538,14 +1538,19 @@ void Move::CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_tr
 	kinematics->CommitExecutedMove(motorPos, transition, reprap.GetGCodes().GetTotalAxes());
 }
 
-void Move::OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept
+void Move::OnPhysicalStateInitPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept
 {
-	kinematics->OnAxesHomedPreTransform(homedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
+	kinematics->OnPhysicalStateInitPreTransform(homedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
 }
 
-void Move::OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept
+void Move::OnPhysicalStateInitPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept
 {
-	kinematics->OnAxesHomedPostTransform(homedAxes, machinePos, endpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
+	kinematics->OnPhysicalStateInitPostTransform(homedAxes, machinePos, endpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
+}
+
+void Move::OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[MaxAxes]) noexcept
+{
+	kinematics->OnCoordinatesRebased(rebasedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
 }
 
 float Move::MotorStepsToMovement(size_t drive, int32_t endpoint) const noexcept
