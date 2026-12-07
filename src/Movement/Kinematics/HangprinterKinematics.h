@@ -156,8 +156,10 @@ private:
 	// Line attachment points on the mover, relative to its centre of mass
 	float attachments[HANGPRINTER_MAX_ANCHORS][3] = { { 0.0F } };
 	float torqueConstants[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	// Direction-total tension in each line when the motor positions were zeroed at the origin
+	// Direction-total tension in each line when the motor positions were zeroed at the origin (G5)
 	float homeTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// Direction-total tension at which prewound material on each drum was stored (S6; default 0 N, independent of G5 homeTension)
+	float initialStorageTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 
 	FlexAlgorithm flexAlgorithm = FlexAlgorithm::Qp;
 	bool flexEnabled = false;
@@ -196,7 +198,7 @@ private:
 	bool IsSpoolHistoryActive() const noexcept;
 	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
 	bool HasAccumulatedPhysicalHistory(const hp_physics_state& state, bool hasMotion) const noexcept;
-	void ComputeHomeOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	void ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 	hp_physics_state MakeHomePhysicsState(uint32_t generation) const noexcept;
 	void ResetPhysicsStatesToOrigin() noexcept;
 	void SyncSinglePhysicsStateFlags(hp_physics_state& st, size_t oldNumAxes) const noexcept;

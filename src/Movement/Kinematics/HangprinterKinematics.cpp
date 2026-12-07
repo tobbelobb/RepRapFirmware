@@ -176,6 +176,7 @@ void HangprinterKinematics::Init(bool initializePhysicalState) noexcept
 		swivelAxes[i][X_AXIS] = swivelAxes[i][Y_AXIS] = swivelAxes[i][Z_AXIS] = 0.0F;
 		pulleyRadii[i] = 0.0F;
 		homeTension[i] = 0.0F;
+		initialStorageTension[i] = 0.0F;
 	}
 	ARRAY_INIT(torqueConstants, DefaultTorqueConstants);
 
@@ -242,13 +243,13 @@ bool HangprinterKinematics::ValidPhysicsState(const hp_physics_state& state) con
 	return true;
 }
 
-void HangprinterKinematics::ComputeHomeOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept
+void HangprinterKinematics::ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept
 {
 	for (size_t i = 0; i < (size_t)HP_PHYSICS_MAX_AXES; ++i)
 	{
 		if (HasSpoolPhysicsConfigured() && i < numAnchors)
 		{
-			const double omr = hp_spool_axis_omr((double)homeTension[i], (double)mechanicalAdvantage[i],
+			const double omr = hp_spool_axis_omr((double)initialStorageTension[i], (double)mechanicalAdvantage[i],
 												 (double)linesPerAxis[i], (double)spoolRadii[i],
 												 (double)spoolFlattening, strainedSpoolStorage ? 1 : 0,
 												 (double)springKPerUnitLength);
@@ -265,7 +266,7 @@ hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation
 {
 	hp_physics_state st{};
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
-	ComputeHomeOmr(omr0);
+	ComputeInitialStorageOmr(omr0);
 	const uint32_t flags = IsSpoolHistoryTracked() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	hp_physics_state_init_home(&st, (uint16_t)numAnchors, flags, omr0, generation);
 	return st;
@@ -305,7 +306,7 @@ void HangprinterKinematics::SyncSinglePhysicsStateFlags(hp_physics_state& st, si
 {
 	const int tracked = IsSpoolHistoryTracked() ? 1 : 0;
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
-	ComputeHomeOmr(omr0);
+	ComputeInitialStorageOmr(omr0);
 	const uint16_t clampedOld = (uint16_t)min<size_t>(oldNumAxes, (size_t)HP_PHYSICS_MAX_AXES);
 	const uint16_t clampedNew = (uint16_t)min<size_t>(numAnchors, (size_t)HP_PHYSICS_MAX_AXES);
 	const bool keepUncertain = (st.active_flags & (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN) != 0u;
@@ -627,6 +628,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		const bool oldIgnorePretension = ignorePretension;
 		float oldSpoolRadii[HANGPRINTER_MAX_ANCHORS], oldMinForce[HANGPRINTER_MAX_ANCHORS], oldMaxForce[HANGPRINTER_MAX_ANCHORS];
 		float oldGuyWire[HANGPRINTER_MAX_ANCHORS], oldTorque[HANGPRINTER_MAX_ANCHORS], oldHomeTension[HANGPRINTER_MAX_ANCHORS];
+		float oldInitialStorageTension[HANGPRINTER_MAX_ANCHORS];
 		float oldAttachments[HANGPRINTER_MAX_ANCHORS][3];
 		uint32_t oldMA[HANGPRINTER_MAX_ANCHORS], oldLinesPerSpool[HANGPRINTER_MAX_ANCHORS], oldLinesPerAxis[HANGPRINTER_MAX_ANCHORS];
 		uint32_t oldMotorGear[HANGPRINTER_MAX_ANCHORS], oldSpoolGear[HANGPRINTER_MAX_ANCHORS], oldFullSteps[HANGPRINTER_MAX_ANCHORS];
@@ -636,6 +638,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		memcpyf(oldGuyWire, guyWireLengths, nA);
 		memcpyf(oldTorque, torqueConstants, nA);
 		memcpyf(oldHomeTension, homeTension, nA);
+		memcpyf(oldInitialStorageTension, initialStorageTension, nA);
 		memcpyf(oldAttachments[0], attachments[0], 3 * nA);
 		memcpy(oldMA, mechanicalAdvantage, nA * sizeof(uint32_t));
 		memcpy(oldLinesPerSpool, linesPerSpool, nA * sizeof(uint32_t));
@@ -668,6 +671,22 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 				" and with K or V a positive, finite S");
 			error = true;
 			return false;
+		}
+		float newInitialStorageTension[HANGPRINTER_MAX_ANCHORS];
+		memcpyf(newInitialStorageTension, initialStorageTension, nA);
+		bool initialStorageSeen = false;
+		gb.TryGetFloatArray('Z', numAnchors, newInitialStorageTension, initialStorageSeen);
+		if (initialStorageSeen)
+		{
+			for (size_t i = 0; i < numAnchors; ++i)
+			{
+				if (!std::isfinite(newInitialStorageTension[i]) || newInitialStorageTension[i] < 0.0F)
+				{
+					reply.copy("Initial storage tension Z must be finite and >= 0");
+					error = true;
+					return false;
+				}
+			}
 		}
         uint32_t unsignedAnchorMode = (uint32_t)anchorMode;
         if (gb.TryGetUIValue('A', unsignedAnchorMode, geometryParamSeen)) {
@@ -744,16 +763,23 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			strainedSpoolStorage = newStrainedSpoolStorage != 0.0F;
 			geometryParamSeen = true;
 		}
+		if (initialStorageSeen && !error)
+		{
+			memcpyf(initialStorageTension, newInitialStorageTension, nA);
+			geometryParamSeen = true;
+		}
 
 		const bool radiiChanged = !ArraysEqual(oldSpoolRadii, spoolRadii, nA);
 		const bool maChanged = !ArraysEqual(oldMA, mechanicalAdvantage, nA);
 		const bool linesPerAxisChanged = !ArraysEqual(oldLinesPerAxis, linesPerAxis, nA);
 		const bool springChanged = (springKPerUnitLength != oldSpringKPerUnitLength);
+		const bool homeTensionChanged = !ArraysEqual(oldHomeTension, homeTension, nA);
+		const bool initialStorageTensionChanged = !ArraysEqual(oldInitialStorageTension, initialStorageTension, nA);
 		const bool storageLawChanged = (spoolFlattening != oldSpoolFlattening)
 			|| (strainedSpoolStorage != oldStrainedSpoolStorage)
 			|| (spoolBuildupFactor != oldSpoolBuildupFactor)
 			|| radiiChanged || maChanged || linesPerAxisChanged
-			|| !ArraysEqual(oldHomeTension, homeTension, nA)
+			|| initialStorageTensionChanged
 			|| (springChanged && (oldStrainedSpoolStorage || strainedSpoolStorage));
 		const bool stepScaleChanged = radiiChanged || maChanged
 			|| !ArraysEqual(oldMotorGear, motorGearTeeth, nA)
@@ -767,9 +793,14 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			|| !ArraysEqual(oldGuyWire, guyWireLengths, nA)
 			|| !ArraysEqual(&oldAttachments[0][0], &attachments[0][0], 3 * nA)
 			|| !ArraysEqual(oldTorque, torqueConstants, nA)
+			|| homeTensionChanged
 			|| (ignoreGravity != oldIgnoreGravity)
 			|| (ignorePretension != oldIgnorePretension)
 			|| springChanged;
+		const bool nonStorageOnlyParamChanged = (spoolFlattening != oldSpoolFlattening)
+			|| (strainedSpoolStorage != oldStrainedSpoolStorage)
+			|| (spoolBuildupFactor != oldSpoolBuildupFactor)
+			|| stepScaleChanged || linesPerAxisChanged || otherParamChanged;
 		const bool anyParamChanged = storageLawChanged || stepScaleChanged || otherParamChanged;
 
 		if (seenDrumReset && resetDrumState)
@@ -874,10 +905,16 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			{
 				reply.catf(":%.2f", (double)homeTension[i]);
 			}
+
+			reply.lcatf("Z%.2f", (double)initialStorageTension[0]);
+			for (size_t i = 1; i < numAnchors; ++i)
+			{
+				reply.catf(":%.2f", (double)initialStorageTension[i]);
+			}
 			const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
 			reply.lcatf("F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 		}
-		requiresRehome = anyParamChanged;
+		requiresRehome = nonStorageOnlyParamChanged;
 		if (anyParamChanged || (seenDrumReset && resetDrumState))
 		{
 			flexChangePending = false;
@@ -1762,7 +1799,8 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 		&& writeFloats("M666", 'Y', guyWireLengths, numAnchors, "%.1f")
 		&& writeFloats("M666", 'C', torqueConstants, numAnchors, "%.4f")
 		&& writeFloats("M666", 'E', attachments[0], 3 * numAnchors, "%.3f")
-		&& writeFloats("M666", 'T', homeTension, numAnchors, "%.2f");
+		&& writeFloats("M666", 'T', homeTension, numAnchors, "%.2f")
+		&& writeFloats("M666", 'Z', initialStorageTension, numAnchors, "%.2f");
 	if (!ok) return false;
 	line.printf("M666 F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 	return write();
