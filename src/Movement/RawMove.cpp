@@ -438,13 +438,15 @@ void MovementState::InitObjectCancellation() noexcept
 }
 
 // Set the motor positions to where the machine coordinates say they should be
-void MovementState::SetNewPositionOfOwnedAxes() noexcept
+void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes) noexcept
 {
 	// First apply any skew compensation
 	float ncoords[MaxAxes];
 	memcpyf(ncoords, raw.coords, ARRAY_SIZE(ncoords));
 	Move& move = reprap.GetMove();
 	move.AxisAndBedTransform(ncoords, currentTool, true);
+
+	move.OnAxesHomedPreTransform(homedAxes, ncoords);
 
 	// Now convert those coordinates to motor positions
 	int32_t endpoints[MaxAxesPlusExtruders];
@@ -456,6 +458,7 @@ void MovementState::SetNewPositionOfOwnedAxes() noexcept
 
 	// Update the motor endpoints in the DDA ring, in the DMs, and in lastKnownEndpoints
 	ChangeEndpointsAfterHoming(raw.logicalDrivesOwned, endpoints);
+	move.OnAxesHomedPostTransform(homedAxes, ncoords, endpoints);
 }
 
 // Fetch lastKnownEndpoints from the motors for our owned drives and update the endpoints in our DDA ring

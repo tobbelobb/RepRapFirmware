@@ -121,7 +121,7 @@ GCodeResult GCodes::SetPositions(GCodeBuffer& gb, const StringRef& reply) THROWS
 			ToolOffsetInverseTransform(ms);					// make sure the limits are reflected in the user position
 		}
 
-		ms.SetNewPositionOfOwnedAxes();
+		ms.SetNewPositionOfOwnedAxes(axesIncluded);
 		if (!IsSimulating())
 		{
 			axesHomed |= reprap.GetMove().GetKinematics().AxesAssumedHomed(axesIncluded);
@@ -345,8 +345,11 @@ GCodeResult GCodes::ChangeSimulationMode(GCodeBuffer& gb, const StringRef &reply
 			return GCodeResult::notFinished;
 		}
 
+		exitSimulationWhenFileComplete = updateFileWhenSimulationComplete = false;
 		if (newSimMode == SimulationMode::off)
 		{
+			simulationMode = newSimMode;
+			reprap.GetMove().Simulate(newSimMode);
 			EndSimulation(&gb);
 		}
 		else
@@ -363,10 +366,9 @@ GCodeResult GCodes::ChangeSimulationMode(GCodeBuffer& gb, const StringRef &reply
 				MovementState::SaveEndpointsBeforeSimulating();
 			}
 			simulationTime = 0.0;
+			simulationMode = newSimMode;
+			reprap.GetMove().Simulate(newSimMode);
 		}
-		exitSimulationWhenFileComplete = updateFileWhenSimulationComplete = false;
-		simulationMode = newSimMode;
-		reprap.GetMove().Simulate(newSimMode);
 	}
 	return GCodeResult::ok;
 }

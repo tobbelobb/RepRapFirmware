@@ -35,6 +35,18 @@ public:
 	// Overridden base class functions. See Kinematics.h for descriptions.
 	bool Configure(unsigned int mCode, GCodeBuffer& gb, const StringRef& reply, bool& error) THROWS(GCodeException) override;
 	MovementError CartesianToMotorSteps(const float machinePos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[], bool isCoordinated) const noexcept override;
+	bool HasHistoryPhysicsState() const noexcept override { return true; }
+	MovementError PlanMove(const float machinePos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes,
+							int32_t motorPos[], bool isCoordinated, hp_physics_move_transition& transition) const noexcept override;
+	void PlanRawMotorMove(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes,
+							hp_physics_move_transition& transition) const noexcept override;
+	void CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
+	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
+	void BeginReplayPlannedState() noexcept override;
+	void ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept override;
+	void OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
+	void OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept override;
+	void OnSimulationModeChanged(SimulationMode simMode) noexcept override;
 	void MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept override;
 	bool SupportsAutoCalibration() const noexcept override { return true; }
 	bool IsReachable(float axesCoords[MaxAxes], AxesBitmap axes) const noexcept override;
@@ -67,12 +79,18 @@ public:
 	GCodeResult ComputeODrive3TorqueFromForce(DriverId driver, float force_Newton, float& motorTorque_Nm,
 																					bool& positionMode, const StringRef& reply) const noexcept;
 
-    // Read-only evaluation at a supplied contact state. The reference home
+    // Read-only evaluation at a supplied physics/contact state. The reference home
     // uses the configured home tension with equal strand sharing.
+    bool EvaluateAtPhysicsState(const float pos[3], const hp_physics_state& state, float corrections[],
+                                const hp_sheave_route *routes = nullptr, size_t routeCount = 0) const noexcept;
+    bool ReconstructAtPhysicsState(const int32_t motorPos[], const hp_physics_state& state, float pos[],
+                                   const hp_sheave_route *routes = nullptr, size_t routeCount = 0) const noexcept;
     bool EvaluateSheavePayout(const float pos[3], const hp_sheave_route routes[],
                               size_t count, float corrections[]) const noexcept;
     bool ReconstructAtSheaveState(const int32_t motorPos[], const hp_sheave_route routes[],
                                   size_t count, float pos[]) const noexcept;
+    const hp_physics_state& GetExecutedPhysicsState() const noexcept { return executedState; }
+    const hp_physics_state& GetPlannedPhysicsState() const noexcept { return plannedState; }
 
 protected:
 	DECLARE_OBJECT_MODEL_WITH_ARRAYS
@@ -164,6 +182,20 @@ private:
 	float invAttachmentRadius = 0.0F;
 	float printRadiusSquared = 0.0F;
 
+	// Reusable dual-horizon history state (executed vs lookahead-planned).
+	hp_physics_state executedState{};
+	hp_physics_state plannedState{};
+	uint32_t physicsGeneration = 1u;
+
+	bool HasSpoolPhysicsConfigured() const noexcept;
+	bool IsSpoolHistoryActive() const noexcept;
+	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
+	void ComputeHomeOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	hp_physics_state MakeHomePhysicsState(uint32_t generation) const noexcept;
+	void ResetPhysicsStatesToOrigin() noexcept;
+	void SyncPhysicsActiveFlags() noexcept;
+	void ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
+
 	float SpringK(float const springLength) const noexcept;
 	void StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 	struct StaticForcesConfig {
@@ -198,9 +230,11 @@ private:
 		const StaticForcesConfig &cfg,
 		StaticForcesResult &out) const noexcept;
 	void PayoutCorrections(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
-	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr) const noexcept;
+	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr,
+	                   const hp_physics_state *state = nullptr, double *outOmr = nullptr) const noexcept;
 	void PayoutCorrections(float const machinePos[3],
-	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr) const noexcept;
+	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr,
+	                   const hp_physics_state *state = nullptr, double *outOmr = nullptr) const noexcept;
 
 
 	struct SolverResult {
@@ -218,14 +252,16 @@ private:
 	                              float const pos[3],
 	                              float residuals[HANGPRINTER_MAX_ANCHORS],
 	                              float jacobian[HANGPRINTER_MAX_ANCHORS][3],
-	                              float (*hessians)[3][3] = nullptr, const hp_sheave_route *routes = nullptr) const noexcept;
+	                              float (*hessians)[3][3] = nullptr, const hp_sheave_route *routes = nullptr,
+	                              const hp_physics_state *state = nullptr) const noexcept;
 
 	SolverResult SolveHybrid(const float linePositions[HANGPRINTER_MAX_ANCHORS],
 	                         float initial[3],
 	                         float eta,
 	                         float tol,
 	                         size_t halleyIters,
-	                         size_t maxIters, const hp_sheave_route *routes = nullptr) const noexcept;
+	                         size_t maxIters, const hp_sheave_route *routes = nullptr,
+	                         const hp_physics_state *state = nullptr) const noexcept;
 
 #if HANGPRINTER_DUAL_CAN
 	// Some CAN helpers

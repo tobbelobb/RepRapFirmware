@@ -1518,6 +1518,36 @@ MovementError Move::CartesianToMotorSteps(const float machinePos[MaxAxes], int32
 	return rslt;
 }
 
+MovementError Move::PlanMove(const float machinePos[MaxAxes], int32_t motorPos[MaxAxes], bool isCoordinated, hp_physics_move_transition& transition) const noexcept
+{
+	return kinematics->PlanMove(machinePos, driveStepsPerMm, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), motorPos, isCoordinated, transition);
+}
+
+void Move::PlanRawMotorMove(const int32_t motorPos[MaxAxes], hp_physics_move_transition& transition) const noexcept
+{
+	kinematics->PlanRawMotorMove(motorPos, driveStepsPerMm, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), transition);
+}
+
+void Move::CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept
+{
+	kinematics->CommitPlannedMove(motorPos, transition, reprap.GetGCodes().GetTotalAxes());
+}
+
+void Move::CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept
+{
+	kinematics->CommitExecutedMove(motorPos, transition, reprap.GetGCodes().GetTotalAxes());
+}
+
+void Move::OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes]) noexcept
+{
+	kinematics->OnAxesHomedPreTransform(homedAxes, machinePos, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
+}
+
+void Move::OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[MaxAxes], const int32_t endpoints[]) noexcept
+{
+	kinematics->OnAxesHomedPostTransform(homedAxes, machinePos, endpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes());
+}
+
 float Move::MotorStepsToMovement(size_t drive, int32_t endpoint) const noexcept
 {
 	return ((float)(endpoint))/driveStepsPerMm[drive];
@@ -1616,6 +1646,7 @@ void Move::Simulate(SimulationMode simMode) noexcept
 	{
 		rings[0].ResetSimulationTime();
 	}
+	kinematics->OnSimulationModeChanged(simMode);
 }
 
 // Adjust the leadscrews

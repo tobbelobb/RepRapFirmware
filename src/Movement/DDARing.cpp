@@ -101,6 +101,22 @@ void DDARing::Exit() noexcept
 	}
 	holdBarrier = nullptr;
 	returnMoveDda = nullptr;
+	RebuildPlannedState(addPointer);
+}
+
+void DDARing::RebuildPlannedState(const DDA *stopBefore) noexcept
+{
+	Kinematics& kin = reprap.GetMove().GetKinematics();
+	if (!kin.HasHistoryPhysicsState())
+	{
+		return;
+	}
+	kin.BeginReplayPlannedState();
+	const size_t numTotalAxes = reprap.GetGCodes().GetTotalAxes();
+	for (const DDA *dda = getPointer; dda != stopBefore; dda = dda->GetNext())
+	{
+		kin.ReplayPlannedMove(dda->DriveCoordinates(), dda->GetPhysicsTransition(), numTotalAxes);
+	}
 }
 
 GCodeResult DDARing::ConfigureMovementQueue(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
@@ -205,6 +221,7 @@ MovementError DDARing::AddStandardMove(const RawMove &nextMove, bool doMotorMapp
 		{
 			lastHomingMoveDda = nullptr;
 		}
+		reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), addPointer->GetPhysicsTransition());
 		addPointer->SetState(DDA::planned);
 		addPointer = addPointer->GetNext();
 		scheduledMoves++;
@@ -306,6 +323,10 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 			{
 				returnMoveDda = nullptr;
 				reprap.StateUpdated();
+			}
+			if (simulationMode == SimulationMode::off)
+			{
+				reprap.GetMove().CommitExecutedMove(cdda->DriveCoordinates(), cdda->GetPhysicsTransition());
 			}
 			if (cdda->Free())
 			{
@@ -796,6 +817,7 @@ bool DDARing::PauseMoves(MovementState& ms) noexcept
 	}
 
 	// We may be going to skip some moves. Get the end coordinate of the previous move.
+	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
 	prevDda->GetEndCoordinates(startCoordinates);
@@ -1008,6 +1030,8 @@ DDA *_ecv_null DDARing::CancelHomingMoveInFlight(bool& wakeAsyncSender) noexcept
 // so that GCodes keeps waiting for the move and the switch still sets the position when the hold is released
 void DDARing::CutHomingMove(DDA *cdda) noexcept
 {
+	// CancelHomingMoveInFlight already moved cdda's endpoints to where the motors stopped.
+	RebuildPlannedState(cdda->GetNext());
 	// The cut move expires as soon as its drives have stopped, so without a remainder the ring would run empty and GCodes would take the move as complete
 	cdda->GetEndCoordinates(startCoordinates);
 	// Raw motor moves (kinematics that home individual drives) carry motor positions in mm rather than axis coordinates, so freeze those from the motor endpoints
@@ -1017,6 +1041,7 @@ void DDARing::CutHomingMove(DDA *cdda) noexcept
 								});
 	if (addPointer->InitStandardMove(*this, lastHomingMove, lastHomingMoveMotorMapping) == MovementError::ok)
 	{
+		reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), addPointer->GetPhysicsTransition());
 		addPointer->SetState(DDA::planned);
 		holdBarrier = addPointer;
 		lastHomingMoveDda = addPointer;							// so that a further hold after the release can cut the remainder as well
@@ -1138,7 +1163,18 @@ MovementError DDARing::InsertBeforeBarrier(const RawMove& nextMove, bool doMotor
 	before->SetNext(dda);
 	barrier->SetPrevious(dda);
 
-	// The move starts where the previous jog ended, not where the held moves end, so swap the start coordinates around the initialisation
+	// The move starts where the previous jog ended, not where the held moves end, so swap the start coordinates and planned physics state around the initialisation
+	if (getPointer == barrier)
+	{
+		if (reprap.GetMove().GetKinematics().HasHistoryPhysicsState())
+		{
+			reprap.GetMove().GetKinematics().BeginReplayPlannedState();
+		}
+	}
+	else
+	{
+		RebuildPlannedState(dda);
+	}
 	float heldStartCoordinates[MaxAxes];
 	memcpyf(heldStartCoordinates, startCoordinates, MaxAxes);
 	memcpyf(startCoordinates, jogCoords, MaxAxes);
@@ -1166,6 +1202,7 @@ MovementError DDARing::InsertBeforeBarrier(const RawMove& nextMove, bool doMotor
 		origNext->SetPrevious(dda);
 		addPointer = dda;
 	}
+	RebuildPlannedState(addPointer);
 	return err;
 }
 
@@ -1219,6 +1256,7 @@ void DDARing::StopMoves(MovementState& ms, float stopCoords[MaxAxes]) noexcept
 #endif
 
 	// Make the end of the last move we execute the start of the next one
+	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
 	prevDda->GetEndCoordinates(startCoordinates);
@@ -1314,6 +1352,7 @@ bool DDARing::LowPowerOrStallPause(MovementState& ms) noexcept
 	addPointer = (abortedMove) ? dda->GetNext() : _ecv_not_null(dda);
 
 	// Get the end coordinates of the last move that was or will be completed, or the coordinates of the current move when we aborted it.
+	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
 	prevDda->GetEndCoordinates(startCoordinates);

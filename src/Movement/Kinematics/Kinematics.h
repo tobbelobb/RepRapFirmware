@@ -12,6 +12,8 @@
 #include <ObjectModel/ObjectModel.h>
 #include <Movement/HomingMode.h>
 #include <Movement/MovementError.h>
+#include <GCodes/SimulationMode.h>
+#include "PhysicsStateConfig.h"
 
 template<class T> class MathMatrix;
 
@@ -106,6 +108,30 @@ public:
 	// 'motorPos' is the output vector of motor positions
 	// Return true if successful, false if we were unable to convert
 	virtual MovementError CartesianToMotorSteps(const float machinePos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[], bool isCoordinated) const noexcept = 0;
+
+	// History-dependent kinematics lifecycle hooks. Default implementations are pure no-ops for stateless kinematics.
+	virtual bool HasHistoryPhysicsState() const noexcept { return false; }
+
+	virtual MovementError PlanMove(const float machinePos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes,
+									int32_t motorPos[], bool isCoordinated, hp_physics_move_transition& transition) const noexcept
+	{
+		hp_physics_transition_clear(&transition);
+		return CartesianToMotorSteps(machinePos, stepsPerMm, numVisibleAxes, numTotalAxes, motorPos, isCoordinated);
+	}
+
+	virtual void PlanRawMotorMove(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes,
+									hp_physics_move_transition& transition) const noexcept
+	{
+		hp_physics_transition_clear(&transition);
+	}
+
+	virtual void CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept { }
+	virtual void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept { }
+	virtual void BeginReplayPlannedState() noexcept { }
+	virtual void ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept { }
+	virtual void OnAxesHomedPreTransform(AxesBitmap homedAxes, const float machinePos[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
+	virtual void OnAxesHomedPostTransform(AxesBitmap homedAxes, const float machinePos[], const int32_t endpoints[], size_t numVisibleAxes, size_t numTotalAxes) noexcept { }
+	virtual void OnSimulationModeChanged(SimulationMode simMode) noexcept { }
 
 	// Convert motor positions (measured in steps from reference position) to Cartesian coordinates
 	// 'motorPos' is the input vector of motor positions

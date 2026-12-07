@@ -92,10 +92,12 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 
 					// Update the endpoints and start coordinates
 					move.UpdateStartCoordinates(ms.GetNumber(), ncoords);
+					move.OnAxesHomedPreTransform(ms.axesToHome & ms.endstopsTriggered, ncoords);
 					int32_t endpoints[MaxAxes];
 					move.CartesianToMotorSteps(ncoords, endpoints, false);
 					// Only pass axis (not extruder) drives in the following, we don't want to modify extruder positions
 					ms.ChangeEndpointsAfterHoming(ms.raw.logicalDrivesOwned & LogicalDrivesBitmap::MakeLowestNBits(numTotalAxes), endpoints);
+					move.OnAxesHomedPostTransform(ms.axesToHome & ms.endstopsTriggered, ncoords, endpoints);
 
 					// Update the machine and user coordinates
 					move.InverseAxisAndBedTransform(ncoords, ms.currentTool);

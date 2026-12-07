@@ -217,6 +217,7 @@ DDA::DDA(DDA *_ecv_null n) noexcept : next(n), prev(nullptr)
 #if SUPPORT_LASER || SUPPORT_IOBITS
 	laserPwmOrIoBits.Clear();
 #endif
+	hp_physics_transition_clear(&physicsTransition);
 }
 
 // Return the number of clocks this DDA still needs to execute.
@@ -290,6 +291,7 @@ MovementError DDA::InitStandardMove(DDARing& ring, const RawMove &nextMove, bool
 #endif
 
 	flags.all = 0;												// set all flags false
+	hp_physics_transition_clear(&physicsTransition);
 	bool linearAxesMoving = false;
 	bool rotationalAxesMoving = false;
 
@@ -303,7 +305,7 @@ MovementError DDA::InitStandardMove(DDARing& ring, const RawMove &nextMove, bool
 			endPoint[axis] = prev->DriveCoordinates()[axis];
 		}
 
-		const MovementError err = move.CartesianToMotorSteps(nextMove.coords, endPoint, nextMove.isCoordinated);	// transform the axis coordinates to motor endpoints
+		const MovementError err = move.PlanMove(nextMove.coords, endPoint, nextMove.isCoordinated, physicsTransition);	// transform the axis coordinates to motor endpoints
 		if (err != MovementError::ok)
 		{
 			return err;											// throw away the move if it couldn't be transformed
@@ -397,6 +399,7 @@ MovementError DDA::InitStandardMove(DDARing& ring, const RawMove &nextMove, bool
 			endPoint[drive] = prev->endPoint[drive];
 			directionVector[drive] = 0.0;
 		}
+		move.PlanRawMotorMove(endPoint, physicsTransition);
 	}
 
 	// Clear out unused logical drives
@@ -1681,6 +1684,7 @@ float DDA::GetProportionDone() const noexcept
 bool DDA::Free() noexcept
 {
 	SetState(empty);
+	hp_physics_transition_clear(&physicsTransition);
 	return flags.hadLookaheadUnderrun;
 }
 
