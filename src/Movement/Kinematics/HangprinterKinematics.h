@@ -199,8 +199,8 @@ private:
 	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
 	bool HasAccumulatedPhysicalHistory(const hp_physics_state& state, bool hasMotion) const noexcept;
 	void ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
-	hp_physics_state MakeHomePhysicsState(uint32_t generation) const noexcept;
-	void ResetPhysicsStatesToOrigin() noexcept;
+	hp_physics_state MakeHomePhysicsState(uint32_t generation, bool uncertain) const noexcept;
+	void ResetPhysicsStatesToOrigin(bool uncertain = true) noexcept;
 	void SyncSinglePhysicsStateFlags(hp_physics_state& st, size_t oldNumAxes) const noexcept;
 	void SyncPhysicsActiveFlags() noexcept;
 	void ApplyParameterChangeToPhysicsStates(size_t oldNumAnchors, bool oldTracked, bool storageLawChanged, bool stepScaleChanged) noexcept;

@@ -183,7 +183,7 @@ void HangprinterKinematics::Init(bool initializePhysicalState) noexcept
 	Recalc();
 	if (initializePhysicalState)
 	{
-		ResetPhysicsStatesToOrigin();
+		ResetPhysicsStatesToOrigin(true);
 	}
 	else
 	{
@@ -262,24 +262,28 @@ void HangprinterKinematics::ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX
 	}
 }
 
-hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation) const noexcept
+hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation, bool uncertain) const noexcept
 {
 	hp_physics_state st{};
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
 	ComputeInitialStorageOmr(omr0);
-	const uint32_t flags = IsSpoolHistoryTracked() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	uint32_t flags = IsSpoolHistoryTracked() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
+	if (uncertain)
+	{
+		flags |= (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN;
+	}
 	hp_physics_state_init_home(&st, (uint16_t)numAnchors, flags, omr0, generation);
 	return st;
 }
 
-void HangprinterKinematics::ResetPhysicsStatesToOrigin() noexcept
+void HangprinterKinematics::ResetPhysicsStatesToOrigin(bool uncertain) noexcept
 {
 	++physicsGeneration;
 	if (physicsGeneration == 0u)
 	{
 		physicsGeneration = 1u;
 	}
-	executedState = MakeHomePhysicsState(physicsGeneration);
+	executedState = MakeHomePhysicsState(physicsGeneration, uncertain);
 	plannedState = executedState;
 	executedHasMotion = false;
 	plannedHasMotion = false;
@@ -577,14 +581,17 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		printRadius = newPrintRadius;
 
-		if (seen && geomValuesChanged)
+		if (seen)
 		{
 			flexChangePending = false;
-			Recalc();
-			ApplyParameterChangeToPhysicsStates(oldNumAnchors, oldTracked, false, false);
 			requiresRehome = true;
+			if (geomValuesChanged)
+			{
+				Recalc();
+				ApplyParameterChangeToPhysicsStates(oldNumAnchors, oldTracked, false, false);
+			}
 		}
-		else if (!seen && !seenNonGeometry && !gb.Seen('K'))
+		else if (!seenNonGeometry && !gb.Seen('K'))
 		{
 			Kinematics::Configure(mCode, gb, reply, error);
 			for (size_t i = 0; i < numAnchors; ++i)
@@ -763,6 +770,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			strainedSpoolStorage = newStrainedSpoolStorage != 0.0F;
 			geometryParamSeen = true;
 		}
+		const bool nonStorageOnlyGeometryParamSeen = geometryParamSeen;
 		if (initialStorageSeen && !error)
 		{
 			memcpyf(initialStorageTension, newInitialStorageTension, nA);
@@ -797,10 +805,6 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			|| (ignoreGravity != oldIgnoreGravity)
 			|| (ignorePretension != oldIgnorePretension)
 			|| springChanged;
-		const bool nonStorageOnlyParamChanged = (spoolFlattening != oldSpoolFlattening)
-			|| (strainedSpoolStorage != oldStrainedSpoolStorage)
-			|| (spoolBuildupFactor != oldSpoolBuildupFactor)
-			|| stepScaleChanged || linesPerAxisChanged || otherParamChanged;
 		const bool anyParamChanged = storageLawChanged || stepScaleChanged || otherParamChanged;
 
 		if (seenDrumReset && resetDrumState)
@@ -914,8 +918,8 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
 			reply.lcatf("F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 		}
-		requiresRehome = nonStorageOnlyParamChanged;
-		if (anyParamChanged || (seenDrumReset && resetDrumState))
+		requiresRehome = nonStorageOnlyGeometryParamSeen;
+		if (geometryParamSeen || (seenDrumReset && resetDrumState))
 		{
 			flexChangePending = false;
 		}
@@ -1109,7 +1113,7 @@ void HangprinterKinematics::InitializePhysicalStorageState(const float machinePo
 	flexChangePending = false;
 	if (reprap.GetMove().IsSimulating())
 	{
-		plannedState = MakeHomePhysicsState(executedState.generation);
+		plannedState = MakeHomePhysicsState(executedState.generation, false);
 		plannedHasMotion = false;
 		if (machinePos != nullptr)
 		{
@@ -1121,7 +1125,7 @@ void HangprinterKinematics::InitializePhysicalStorageState(const float machinePo
 		}
 		return;
 	}
-	ResetPhysicsStatesToOrigin();
+	ResetPhysicsStatesToOrigin(false);
 	if (endpoints != nullptr)
 	{
 		double curEnc[HANGPRINTER_MAX_ANCHORS] = {};
