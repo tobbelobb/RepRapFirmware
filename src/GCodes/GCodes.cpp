@@ -991,9 +991,13 @@ void GCodes::EndSimulation(GCodeBuffer *null gb) noexcept
 		}
 		ms.SelectTool(rp.toolNumber, true);								// set the restored tool number as selected
 
-		move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.initialCoords);
-		move.InverseAxisAndBedTransform(ms.initialCoords, ms.currentTool);
+		move.SetLastEndpoints(ms.GetNumber(), ms.raw.logicalDrivesOwned, MovementState::GetLastKnownEndpoints());
+		move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords);
+		move.UpdateStartCoordinates(ms.GetNumber(), ms.raw.coords);
+		move.InverseAxisAndBedTransform(ms.raw.coords, ms.currentTool);
+		memcpyf(ms.initialCoords, ms.raw.coords, numVisibleAxes);
 		ToolOffsetInverseTransform(ms);
+		ms.RefreshMachineCoordinates(true);
 	}
 	axesVirtuallyHomed = axesHomed;
 	reprap.MoveUpdated();

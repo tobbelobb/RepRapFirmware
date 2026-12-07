@@ -394,6 +394,11 @@ public:
 	bool SetKinematics(const char *_ecv_array _ecv_null name, int legacyType) noexcept;		// Set kinematics, return true if successful
 	MovementError CartesianToMotorSteps(const float machinePos[MaxAxes], int32_t motorPos[MaxAxes], bool isCoordinated) const noexcept;
 																							// Convert Cartesian coordinates to motor coordinates, return true if successful
+	MovementError PlanMove(const float machinePos[MaxAxes], int32_t motorPos[MaxAxes], bool isCoordinated, hp_physics_move_transition& transition) const noexcept;
+	void PlanRawMotorMove(const int32_t motorPos[MaxAxes], hp_physics_move_transition& transition) const noexcept;
+	void CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
+	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
+	void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[MaxAxes]) noexcept;
 	void MotorStepsToCartesian(const int32_t motorPos[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept;
 																							// Convert motor coordinates to machine coordinates
 	const char *_ecv_array GetGeometryString() const noexcept { return kinematics->GetName(); }
@@ -405,6 +410,7 @@ public:
 	void SetIdleTimeout(float timeout) noexcept;											// Set the idle timeout in seconds
 
 	void Simulate(SimulationMode simMode) noexcept;											// Enter or leave simulation mode
+	bool IsSimulating() const noexcept { return simulationMode != SimulationMode::off; }
 	float GetSimulationTime() const noexcept { return rings[0].GetSimulationTime(); }		// Get the accumulated simulation time
 
 	bool PausePrint(MovementState& ms) noexcept;											// Pause the print as soon as we can, returning true if we were able to

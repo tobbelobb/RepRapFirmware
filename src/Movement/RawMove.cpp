@@ -437,14 +437,18 @@ void MovementState::InitObjectCancellation() noexcept
 	currentObjectCancelled = printingJustResumed = false;
 }
 
-// Set the motor positions to where the machine coordinates say they should be
-void MovementState::SetNewPositionOfOwnedAxes() noexcept
+// Set the motor positions to where the machine coordinates say they should be.
+// Ordinary homing and G92 both only rebase software coordinates; physical drum history
+// and uncertainty must remain intact unless explicitly initialized via M666 D1.
+void MovementState::SetNewPositionOfOwnedAxes(AxesBitmap homedAxes) noexcept
 {
 	// First apply any skew compensation
 	float ncoords[MaxAxes];
 	memcpyf(ncoords, raw.coords, ARRAY_SIZE(ncoords));
 	Move& move = reprap.GetMove();
 	move.AxisAndBedTransform(ncoords, currentTool, true);
+
+	move.OnCoordinatesRebased(homedAxes, ncoords);
 
 	// Now convert those coordinates to motor positions
 	int32_t endpoints[MaxAxesPlusExtruders];

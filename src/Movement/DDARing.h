@@ -110,6 +110,7 @@ private:
 	DDA *FindStopPoint() noexcept;
 	DDA *_ecv_null CancelHomingMoveInFlight(bool& wakeAsyncSender) noexcept;
 	void CutHomingMove(DDA *cdda) noexcept;
+	void RebuildPlannedState(const DDA *stopBefore) noexcept;
 	MovementError InsertBeforeBarrier(const RawMove& nextMove, bool doMotorMapping) noexcept;
 
 #if SUPPORT_3RD_ORDER
