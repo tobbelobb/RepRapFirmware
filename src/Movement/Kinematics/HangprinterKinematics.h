@@ -160,6 +160,8 @@ private:
 	float homeTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// Direction-total tension at which prewound material on each drum was stored (S6; default 0 N, independent of G5 homeTension)
 	float initialStorageTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// L3 series structural compliance per axis in mm/N (frame, anchors, drives; default 0.0, never enters S4 spool storage)
+	float structuralCompliance[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 
 	FlexAlgorithm flexAlgorithm = FlexAlgorithm::Qp;
 	bool flexEnabled = false;
@@ -192,6 +194,8 @@ private:
 	bool executedHasMotion = false;
 	bool plannedHasMotion = false;
 
+	bool HasStructuralCompliance() const noexcept;
+	bool HasSpanCompliance() const noexcept;
 	bool HasSpoolPhysicsConfigured() const noexcept;
 	bool IsSpoolHistoryTracked() const noexcept;
 	bool IsSpoolHistoryCompensated() const noexcept;
@@ -199,6 +203,10 @@ private:
 	bool ValidPhysicsState(const hp_physics_state& state) const noexcept;
 	bool HasAccumulatedPhysicalHistory(const hp_physics_state& state, bool hasMotion) const noexcept;
 	void ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX_ANCHORS]) const noexcept;
+	void ComputeSpanElasticCorrections(const float machinePos[3],
+									   const float routedLengths[HANGPRINTER_MAX_ANCHORS],
+									   float directionForces[HANGPRINTER_MAX_ANCHORS],
+									   float elasticCorrections[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 	hp_physics_state MakeHomePhysicsState(uint32_t generation, bool uncertain) const noexcept;
 	void ResetPhysicsStatesToOrigin(bool uncertain = true) noexcept;
 	void SyncSinglePhysicsStateFlags(hp_physics_state& st, size_t oldNumAxes) const noexcept;
