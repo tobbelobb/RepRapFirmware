@@ -204,6 +204,23 @@ void HangprinterKinematics::Init(bool initializePhysicalState) noexcept
 	}
 }
 
+bool HangprinterKinematics::HasStructuralCompliance() const noexcept
+{
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		if (structuralCompliance[i] > 0.0F)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool HangprinterKinematics::HasSpanCompliance() const noexcept
+{
+	return (springKPerUnitLength > 0.0F) || HasStructuralCompliance();
+}
+
 bool HangprinterKinematics::HasSpoolPhysicsConfigured() const noexcept
 {
 	return (spoolFlattening > 0.0F || strainedSpoolStorage)
@@ -1135,6 +1152,22 @@ void HangprinterKinematics::ReplayPlannedMove(const int32_t motorPos[], const hp
 	}
 }
 
+void HangprinterKinematics::ComputeSpanElasticCorrections(const float machinePos[3],
+														  const float routedLengths[HANGPRINTER_MAX_ANCHORS],
+														  float directionForces[HANGPRINTER_MAX_ANCHORS],
+														  float elasticCorrections[HANGPRINTER_MAX_ANCHORS]) const noexcept
+{
+	StaticForces(machinePos, directionForces);
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		// Convert per-line stretch (L1) plus series structural compliance (L3) to effector distance;
+		// steps/mm already includes MA. Structural compliance never enters S4 spool storage (omrNow).
+		const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
+		elasticCorrections[i] = homeFlex[i] - hp_total_span_extension(directionForces[i], SpringK(springLength),
+			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+	}
+}
+
 void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[]) const noexcept
 {
 	if (!machinePos)
@@ -1145,17 +1178,15 @@ void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st,
 	RoutedLengths(machinePos, routedLengths);
 	const size_t limit = min<size_t>(numAnchors, (size_t)HP_PHYSICS_MAX_AXES);
 	double targetValues[HANGPRINTER_MAX_ANCHORS] = {};
-	const bool useRest = flexEnabled && (springKPerUnitLength > 0.0F);
+	const bool useRest = flexEnabled && HasSpanCompliance();
 	if (useRest)
 	{
 		float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-		StaticForces(machinePos, directionForces);
+		float elasticCorrections[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+		ComputeSpanElasticCorrections(machinePos, routedLengths, directionForces, elasticCorrections);
 		for (size_t i = 0; i < limit; ++i)
 		{
-			const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
-			const float elastic = homeFlex[i] - hp_span_extension(directionForces[i], SpringK(springLength),
-																  mechanicalAdvantage[i], linesPerAxis[i]);
-			targetValues[i] = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], elastic);
+			targetValues[i] = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], elasticCorrections[i]);
 		}
 		(void)hp_physics_state_rebase_rest(&st, targetValues);
 	}
@@ -1353,17 +1384,12 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
                                           float corrections[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes,
                                           const hp_physics_state *state, double *outOmr) const noexcept {
 	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
-	StaticForces(machinePos, directionForces);
+	ComputeSpanElasticCorrections(machinePos, routedLengths, directionForces, corrections);
 	const hp_physics_state *st = state ? state : &plannedState;
 	const bool historyTracked = IsSpoolHistoryTracked();
 	const bool historyCompensated = IsSpoolHistoryCompensated();
 
 	for (size_t i = 0; i < numAnchors; ++i) {
-		// Convert per-line stretch (L1) plus series structural compliance (L3) to effector distance;
-		// steps/mm already includes MA. Structural compliance never enters S4 spool storage (omrNow).
-		const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
-		corrections[i] = homeFlex[i] - hp_total_span_extension(directionForces[i], SpringK(springLength),
-			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
 		float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
         if (routes && routes[i].count) {
             const auto &r = routes[i];
