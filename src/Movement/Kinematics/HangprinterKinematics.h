@@ -160,6 +160,8 @@ private:
 	float homeTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// Direction-total tension at which prewound material on each drum was stored (S6; default 0 N, independent of G5 homeTension)
 	float initialStorageTension[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// L3 series structural compliance per axis in mm/N (frame, anchors, drives; default 0.0, never enters S4 spool storage)
+	float structuralCompliance[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 
 	FlexAlgorithm flexAlgorithm = FlexAlgorithm::Qp;
 	bool flexEnabled = false;

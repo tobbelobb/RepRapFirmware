@@ -773,6 +773,9 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 			&& code != 558
 #endif
 			&& code != 569 && code != 576 && code != 581 && code != 586 && code != 587		// these are the only M-codes we implement that can have fractional parts
+#if SUPPORT_HANGPRINTER && SUPPORT_LINEAR_DELTA
+			&& !(code == 666 && reprap.GetMove().GetKinematics().GetLegacyType() == KinematicsType::hangprinter)
+#endif
 #if SUPPORT_PHASE_STEPPING || SUPPORT_CAN_EXPANSION
 			&& code != 970
 #endif
