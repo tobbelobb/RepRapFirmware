@@ -174,6 +174,7 @@ private:
 	// Last Cartesian position that was planned, set by G92 or reconstructed from the motors. A failed forward transform
 	// reports it instead of leaving motor positions in the caller's Cartesian array; the caller treats it as unknown.
 	mutable float lastCartesianPos[3] = { 0.0F };
+	void RecordKnownCartesianPos(const float pos[]) const noexcept;
 
 	bool ignoreGravity = false;
 	bool ignorePretension = false;

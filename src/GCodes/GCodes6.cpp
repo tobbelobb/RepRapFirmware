@@ -559,7 +559,10 @@ void GCodes::ClearBedMapping() noexcept
 	reprap.GetMove().SetIdentityTransform();
 	for (MovementState& ms : moveStates)
 	{
-		reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool);
+		if (!reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool))
+		{
+			SetPositionUnknown();
+		}
 		ToolOffsetInverseTransform(ms);		// update user coordinates to remove any height map offset there was at the current position
 	}
 }

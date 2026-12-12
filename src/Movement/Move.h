@@ -279,7 +279,7 @@ public:
 
 	// Various functions called from GCodes module
 	MovementSystemNumber GetMsNumber(const DDARing& ring) const noexcept { return (MovementSystemNumber)(&ring - rings); }	// Get the number of the movement system that owns this ring
-	void GetCurrentMachinePosition(float m[MaxAxes], MovementSystemNumber msNumber) const noexcept // Get the current position in untransformed coords
+	bool GetCurrentMachinePosition(float m[MaxAxes], MovementSystemNumber msNumber) const noexcept // Get the current position in untransformed coords
 		pre(msNumber < NumMovementSystems);
 	void GetLastEndpoints(MovementSystemNumber msNumber, LogicalDrivesBitmap logicalDrives, int32_t returnedEndpoints[MaxAxesPlusExtruders]) const noexcept
 		pre(msNumber < NumMovementSystems);
@@ -296,7 +296,7 @@ public:
 		pre(msNumber < NumMovementSystems)
 		{ rings[msNumber].UpdateStartCoordinates(coords); }
 
-	void GetCurrentUserPosition(float m[MaxAxes], MovementSystemNumber msNumber, bool doBedCompensation, const Tool *tool) const noexcept;
+	bool GetCurrentUserPosition(float m[MaxAxes], MovementSystemNumber msNumber, bool doBedCompensation, const Tool *tool) const noexcept;	// returns false if the position is unknown
 																			// Return the position (after all queued moves have been executed) in transformed coords
 	int32_t GetLiveMotorPosition(size_t driver) const noexcept pre(driver < MaxAxesPlusExtruders);
 	void SetMotorPosition(size_t drive, int32_t pos, bool clearBacklash) noexcept pre(drive < MaxAxesPlusExtruders);
@@ -422,7 +422,7 @@ public:
 	void ReleaseFeedHold() noexcept;														// Carry on with the moves kept back by FeedHold, returning to the held position first if we jogged away from it
 	bool IsFeedHoldActive() const noexcept { return rings[0].IsHeld(); }					// all rings are held and released together
 	bool IsReturningToHeldPosition() const noexcept;										// Is any ring still on its way back to where the last feed hold stopped it?
-	void GetHeldPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept;	// Where the feed hold stopped this motion system, in machine coordinates
+	bool GetHeldPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept;	// Where the feed hold stopped this motion system, in machine coordinates, returning false if it is unknown
 	bool CanJogWhileHeld(const MovementState& ms) const noexcept { return rings[ms.GetNumber()].CanAddHoldJog(); }	// Is there room in the held ring for a jog?
 	void StopMoves(MovementState& ms, float stopCoords[MaxAxes]) noexcept;					// Stop as soon as we can and discard the queued moves of this motion system, ending any feed hold, returning where it will stop
 
@@ -975,9 +975,9 @@ inline float Move::AxisTotalLength(size_t axis) const noexcept
 }
 
 // Get the current position in untransformed coords
-inline void Move::GetCurrentMachinePosition(float m[MaxAxes], MovementSystemNumber msNumber) const noexcept
+inline bool Move::GetCurrentMachinePosition(float m[MaxAxes], MovementSystemNumber msNumber) const noexcept
 {
-	rings[msNumber].GetCurrentMachinePosition(m);
+	return rings[msNumber].GetCurrentMachinePosition(m);
 }
 
 // Update the min and max extrusion pending values. These are reported by M122 to assist with debugging print quality issues.

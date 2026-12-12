@@ -450,6 +450,12 @@ void GCodes::Spin() noexcept
 		return;
 	}
 
+	if (positionUnknownPending.exchange(false))
+	{
+		Tool::CheckZHopsValid(axesVirtuallyHomed);
+		platform.Message(WarningMessage, "Motor positions do not correspond to a known position, so the axes are no longer homed\n");
+	}
+
 	// Keep the reported machine coordinates up to date here, so that object model and status requests served by other tasks
 	// never run the kinematics transform on their own stacks
 	for (MovementState& ms : moveStates)
@@ -992,7 +998,10 @@ void GCodes::EndSimulation(GCodeBuffer *null gb) noexcept
 		ms.SelectTool(rp.toolNumber, true);								// set the restored tool number as selected
 
 		move.SetLastEndpoints(ms.GetNumber(), ms.raw.logicalDrivesOwned, MovementState::GetLastKnownEndpoints());
-		move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords);
+		if (!move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords))
+		{
+			SetPositionUnknown();										// simulation mode is already off, so this clears the real homed state
+		}
 		move.UpdateStartCoordinates(ms.GetNumber(), ms.raw.coords);
 		move.InverseAxisAndBedTransform(ms.raw.coords, ms.currentTool);
 		memcpyf(ms.initialCoords, ms.raw.coords, numVisibleAxes);
@@ -2001,10 +2010,8 @@ bool GCodes::LockMovementSystemAndWaitForStandstill(GCodeBuffer& gb, MovementSys
 		ms.UpdateOwnedDriveEndpointsFromMotors();			// need to do this if the move was stopped prematurely e.g. due to an endstop switch or a Z probe
 		if (!move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords))
 		{
-			// The motors (e.g. after G1 H2 moves) are somewhere the kinematics cannot convert to a Cartesian position.
-			// The coordinates now hold only a Cartesian fallback, so require homing before the next move that needs them.
-			SetAllAxesNotHomed();
-			platform.Message(WarningMessage, "Motor positions do not correspond to a known position, so the axes are no longer homed\n");
+			// The motors (e.g. after G1 H2 moves) are somewhere the kinematics cannot convert to a Cartesian position
+			SetPositionUnknown();
 		}
 		move.UpdateStartCoordinates(ms.GetNumber(), ms.raw.coords);
 		move.InverseAxisAndBedTransform(ms.raw.coords, ms.currentTool);
@@ -2451,7 +2458,11 @@ bool GCodes::DoStraightMove(GCodeBuffer& gb, bool isCoordinated) THROWS(GCodeExc
 		{
 			// It isn't a raw motor move, but it will still be applied without axis or bed transform applied,
 			// so make sure the initial coordinates don't have those either to avoid unwanted Z movement.
-			move.GetCurrentMachinePosition(ms.raw.coords, ms.GetNumber());
+			if (!move.GetCurrentMachinePosition(ms.raw.coords, ms.GetNumber()))
+			{
+				SetPositionUnknown();
+				gb.ThrowGCodeException("the current position is unknown");
+			}
 		}
 	}
 
@@ -5087,7 +5098,10 @@ bool GCodes::ToolHeatersAtSetTemperatures(const Tool *_ecv_null tool, bool waitW
 void GCodes::UpdateCurrentUserPosition(const GCodeBuffer& gb) noexcept
 {
 	MovementState& ms = GetMovementState(gb);
-	reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool);
+	if (!reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool))
+	{
+		SetPositionUnknown();
+	}
 	UpdateUserPositionFromMachinePosition(gb, ms);
 }
 
@@ -5262,6 +5276,10 @@ void GCodes::SetAxisIsHomed(unsigned int axis) noexcept
 		axesVirtuallyHomed = axesHomed;
 		reprap.MoveUpdated();
 	}
+	else
+	{
+		axesVirtuallyHomed.SetBit(axis);				// undo a simulated SetPositionUnknown, all other bits are already set when simulating
+	}
 }
 
 // Tell us that the axis is not homed
@@ -5278,6 +5296,26 @@ void GCodes::SetAxisNotHomed(unsigned int axis) noexcept
 		Tool::CheckZHopsValid(axesHomed);
 		reprap.MoveUpdated();
 	}
+}
+
+// A forward transform failed, so the Cartesian coordinates derived from the motor positions are only a placeholder.
+// Clear the homed axes at once so that no Cartesian move can use them before G28 or G92 re-establishes the position.
+// When simulating, only the simulated homed state is cleared, so that the simulation refuses the same moves as the machine would.
+// This only changes flags, so it may be called with the Move task or the step interrupt locked out. Spin reports it afterwards.
+void GCodes::SetPositionUnknown() noexcept
+{
+	if (IsSimulating())
+	{
+		axesVirtuallyHomed.Clear();
+	}
+	else
+	{
+		axesHomed.Clear();
+		axesVirtuallyHomed = axesHomed;
+		zDatumSetByProbing = false;
+	}
+	positionUnknownPending = true;
+	reprap.MoveUpdated();
 }
 
 // Flag all axes as not homed
@@ -5731,7 +5769,10 @@ void GCodes::ActivateHeightmap(bool activate) noexcept
 		// Update the current position to allow for any bed compensation at the current XY coordinates
 		for (MovementState& ms : moveStates)
 		{
-			reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool);
+			if (!reprap.GetMove().GetCurrentUserPosition(ms.raw.coords, ms.GetNumber(), true, ms.currentTool))
+			{
+				SetPositionUnknown();
+			}
 			ToolOffsetInverseTransform(ms);							// update user coordinates to reflect any height map offset at the current position
 		}
 	}

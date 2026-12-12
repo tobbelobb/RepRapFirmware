@@ -152,7 +152,11 @@ void HeightController::Stop() noexcept
 			lastWakeTime = xTaskGetTickCount();
 			lastReadingOk = false;
 			float machinePos[MaxAxes];
-			reprap.GetMove().GetCurrentMachinePosition(machinePos, HeightControlMovementSystemNumber);
+			if (!reprap.GetMove().GetCurrentMachinePosition(machinePos, HeightControlMovementSystemNumber))
+			{
+				state = PidState::stopped;					// there is no known Z height to control from
+				continue;
+			}
 			currentZ = machinePos[Z_AXIS];
 			iAccumulator = constrain<float>(currentZ, zMin, zMax);
 		}

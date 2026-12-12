@@ -695,10 +695,15 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		const bool oldFlexEnabled = flexEnabled;
 		const FlexAlgorithm oldFlexAlgorithm = flexAlgorithm;
 		float oldPosition[MaxAxes] = { 0.0F };
+		bool oldPositionKnown = false;
 		if (gb.Seen('F') || gb.Seen('D'))
 		{
 			// M666 has already locked movement and reached standstill using the old model.
-			reprap.GetMove().GetCurrentMachinePosition(oldPosition, gb.GetActiveQueueNumber());
+			oldPositionKnown = reprap.GetMove().GetCurrentMachinePosition(oldPosition, gb.GetActiveQueueNumber());
+			if (!oldPositionKnown)
+			{
+				reprap.GetGCodes().SetPositionUnknown();
+			}
 		}
 
 		const size_t nA = numAnchors;
@@ -927,7 +932,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			{
 				Recalc();
 			}
-			InitializePhysicalStorageState(oldPosition, MovementState::GetLastKnownEndpoints());
+			InitializePhysicalStorageState(oldPositionKnown ? oldPosition : nullptr, MovementState::GetLastKnownEndpoints());
 		}
 		else if (anyParamChanged)
 		{
@@ -1039,9 +1044,13 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		}
 		else if (seenFlexParam && (oldFlexEnabled != flexEnabled || oldFlexAlgorithm != flexAlgorithm))
 		{
-			memcpyf(posBeforeFlexChange, oldPosition, 3);
-			memcpyi32(motorPosBeforeFlexChange, MovementState::GetLastKnownEndpoints(), numAnchors);
-			flexChangePending = true;
+			// Keep the pose across the flex change only if it was known, else the next forward transform must find it afresh
+			if (oldPositionKnown)
+			{
+				memcpyf(posBeforeFlexChange, oldPosition, 3);
+				memcpyi32(motorPosBeforeFlexChange, MovementState::GetLastKnownEndpoints(), numAnchors);
+			}
+			flexChangePending = oldPositionKnown;
 		}
 	}
 	else
@@ -1098,7 +1107,7 @@ MovementError HangprinterKinematics::PlanMove(const float machinePos[], const fl
 		hp_physics_transition_clear(&transition);
 		return result;
 	}
-	memcpyf(lastCartesianPos, machinePos, 3);
+	RecordKnownCartesianPos(machinePos);
 	transition.active_flags = histTracked ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	transition.generation = plannedState.generation;
 	transition.num_axes = (uint16_t)numAnchors;
@@ -1276,7 +1285,7 @@ void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const f
 		return;
 	}
 	RebaseSinglePhysicsStateToPose(plannedState, machinePos);
-	memcpyf(lastCartesianPos, machinePos, 3);
+	RecordKnownCartesianPos(machinePos);
 	if (!reprap.GetMove().IsSimulating())
 	{
 		RebaseSinglePhysicsStateToPose(executedState, machinePos);
@@ -1705,6 +1714,16 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
 }
 
 
+// Remember a valid Cartesian position as the placeholder for a failed forward transform.
+// Simulated moves leave it alone, like the executed physics state, so a simulation cannot change it.
+void HangprinterKinematics::RecordKnownCartesianPos(const float pos[]) const noexcept
+{
+	if (!reprap.GetMove().IsSimulating())
+	{
+		memcpyf(lastCartesianPos, pos, 3);
+	}
+}
+
 // Convert motor coordinates to machine coordinates.
 void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept
 {
@@ -1726,7 +1745,7 @@ bool HangprinterKinematics::TryMotorStepsToCartesian(const int32_t motorPos[], c
 		if (unchanged)
 		{
 			memcpyf(machinePos, posBeforeFlexChange, 3);
-			memcpyf(lastCartesianPos, posBeforeFlexChange, 3);
+			RecordKnownCartesianPos(posBeforeFlexChange);
 			return true;
 		}
 		flexChangePending = false;
@@ -1734,7 +1753,7 @@ bool HangprinterKinematics::TryMotorStepsToCartesian(const int32_t motorPos[], c
 
 	if (ReconstructAtSheaveState(motorPos, nullptr, 0, machinePos))
 	{
-		memcpyf(lastCartesianPos, machinePos, 3);
+		RecordKnownCartesianPos(machinePos);
 		return true;
 	}
 	memcpyf(machinePos, lastCartesianPos, 3);

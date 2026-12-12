@@ -125,7 +125,10 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 									}
 								);
 					// Calculate the new motor endpoints and machine coordinates
-					move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords);
+					if (!move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords))
+					{
+						SetPositionUnknown();						// the homed drives do not give a known position, so homing did not establish one
+					}
 					move.UpdateStartCoordinates(ms.GetNumber(), ms.raw.coords);
 					move.InverseAxisAndBedTransform(ms.raw.coords, ms.currentTool);
 					ToolOffsetInverseTransform(ms);
@@ -1439,9 +1442,22 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 				}
 				else
 				{
-					// Successful probing
 					float m[MaxAxes];
-					move.GetCurrentMachinePosition(m, ms.GetNumber());			// get height without bed compensation
+					if (!move.GetCurrentMachinePosition(m, ms.GetNumber()))		// get height without bed compensation
+					{
+						// The kinematics cannot convert where the probe stopped, so there is no height to record
+						SetPositionUnknown();
+						gb.LatestMachineState().SetError("Position unknown after probing move");
+						if (g30ProbePointIndex >= 0)
+						{
+							move.SetZBedProbePoint(g30ProbePointIndex, zp->GetDiveHeight(tapsDone), true, true);
+						}
+						gb.SetState(GCodeState::checkError);
+						RetractZProbe(gb);
+						break;
+					}
+
+					// Successful probing
 					const float g30zStoppedHeight = m[Z_AXIS] - g30HValue;		// save for later
 					zp->SetLastStoppedHeight(g30zStoppedHeight);
 					if (tapsDone > 0)											// don't accumulate the result if we are doing fast-then-slow probing and this was the fast probe

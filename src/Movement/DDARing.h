@@ -57,7 +57,7 @@ public:
 	float GetCurrentMoveDuration() const noexcept;
 	FilePosition GetCurrentMoveFilePosition() const noexcept;							// Get the file position of the move being executed, or noFilePosition if there is none
 
-	void GetCurrentMachinePosition(float m[MaxAxes]) const noexcept;					// Get the position at the end of the last queued move in untransformed coords
+	bool GetCurrentMachinePosition(float m[MaxAxes]) const noexcept;					// Get the position at the end of the last queued move in untransformed coords, returning false if it is unknown
 	void GetLastEndpoints(LogicalDrivesBitmap logicalDrives, int32_t returnedEndpoints[MaxAxesPlusExtruders]) const noexcept;
 	int32_t GetLastEndpoint(size_t drive) const noexcept;
 	void SetLastEndpoints(LogicalDrivesBitmap logicalDrives, const int32_t *_ecv_array ep) noexcept;
@@ -80,7 +80,7 @@ public:
 	bool MeldingAllowed() const noexcept { return holdBarrier == nullptr; }				// While held every new move must start from standstill, so that nothing can raise the speed at which the hold stops
 	MovementError AddHoldJog(const RawMove& nextMove, bool doMotorMapping) noexcept;	// Add a jog to run ahead of the held moves
 	bool CanAddHoldJog() const noexcept;												// Is there room for a jog and for the move that may still be waiting to be read?
-	void GetHeldCoordinates(float coords[MaxAxes]) const noexcept { memcpyf(coords, heldCoords, MaxAxes); }	// Where the hold stopped the machine, in machine coordinates
+	bool GetHeldCoordinates(float coords[MaxAxes]) const noexcept { memcpyf(coords, heldCoords, MaxAxes); return heldPositionKnown; }	// Where the hold stopped the machine, in machine coordinates, returning false if it is unknown
 	void StopMoves(MovementState& ms, float stopCoords[MaxAxes]) noexcept;				// Stop as soon as we can and discard the remaining moves, ending any feed hold, returning where we will stop
 
 #if SUPPORT_LASER
@@ -130,6 +130,7 @@ private:
 	RawMove lastJog;															// The last jog made during the current feed hold, the template for the move back to heldCoords
 	bool lastJogMotorMapping = false;											// The motor mapping flag lastJog was added with
 	bool jogged = false;														// True if any jog ran during the current feed hold
+	bool heldPositionKnown = true;												// False if the kinematics could not convert the held position, so jogs and the return to heldCoords are refused
 	DDA *_ecv_null volatile returnMoveDda = nullptr;							// The move back to the held position spliced in by ReleaseHold, until it has been executed or discarded
 
 	unsigned int numDdasInRing;													// The number of DDAs that this ring contains

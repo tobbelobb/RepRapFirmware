@@ -1265,9 +1265,9 @@ bool Move::IsReturningToHeldPosition() const noexcept
 	return false;
 }
 
-void Move::GetHeldPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept
+bool Move::GetHeldPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept
 {
-	rings[ms.GetNumber()].GetHeldCoordinates(coords);
+	return rings[ms.GetNumber()].GetHeldCoordinates(coords);
 }
 
 // Stop one motion system as soon as its jerk limits allow and discard its queued moves, ending any feed hold.
@@ -1553,13 +1553,14 @@ float Move::MotorStepsToMovement(size_t drive, int32_t endpoint) const noexcept
 }
 
 // Return the transformed machine coordinates
-void Move::GetCurrentUserPosition(float m[MaxAxes], MovementSystemNumber msNumber, bool doBedCompensation, const Tool *tool) const noexcept
+bool Move::GetCurrentUserPosition(float m[MaxAxes], MovementSystemNumber msNumber, bool doBedCompensation, const Tool *tool) const noexcept
 {
-	GetCurrentMachinePosition(m, msNumber);
+	const bool known = GetCurrentMachinePosition(m, msNumber);
 	if (doBedCompensation)
 	{
 		InverseAxisAndBedTransform(m, tool);
 	}
+	return known;
 }
 
 void Move::SetMotorPosition(size_t drive, int32_t pos, bool clearBacklash) noexcept
@@ -1836,7 +1837,8 @@ void Move::GetLiveMachineCoordinates(float coords[MaxAxes]) const noexcept
 		}
 	}
 
-	MotorStepsToCartesian(currentMotorPositions, numVisibleAxes, numTotalAxes, coords);
+	// Reporting only: the coordinates are never installed as a position, so a failed transform (a placeholder) needs no action here
+	(void)MotorStepsToCartesian(currentMotorPositions, numVisibleAxes, numTotalAxes, coords);
 }
 
 // Fetch the machine coordinates. We need to pass a tool context because that affects the inverse bed transform.

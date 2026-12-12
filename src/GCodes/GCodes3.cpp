@@ -132,6 +132,10 @@ GCodeResult GCodes::SetPositions(GCodeBuffer& gb, const StringRef& reply) THROWS
 			}
 			reprap.MoveUpdated();							// because we may have updated axesHomed or zDatumSetByProbing
 		}
+		else
+		{
+			axesVirtuallyHomed |= reprap.GetMove().GetKinematics().AxesAssumedHomed(axesIncluded);	// undo a simulated SetPositionUnknown
+		}
 	}
 
 	return GCodeResult::ok;
@@ -1468,21 +1472,30 @@ bool GCodes::AllowJogWhileHeld(GCodeBuffer& gb, const StringRef& reply, GCodeRes
 		result = GCodeResult::error;
 		return false;
 	}
+	float heldUserPosition[MaxAxes];
+	if (!GetHeldUserPosition(ms, heldUserPosition))
+	{
+		reply.copy("Cannot jog because the held position is unknown");
+		result = GCodeResult::error;
+		return false;
+	}
 	if (!ms.jogReadAheadSaved)
 	{
 		memcpyf(ms.readAheadPosition, ms.currentUserPosition, MaxAxes);
-		GetHeldUserPosition(ms, ms.currentUserPosition);
+		memcpyf(ms.currentUserPosition, heldUserPosition, MaxAxes);
 		ms.jogReadAheadSaved = true;
 	}
 	return true;
 }
 
-void GCodes::GetHeldUserPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept
+// Returns false if the held position is unknown because the kinematics could not convert it
+bool GCodes::GetHeldUserPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept
 {
 	float machineCoords[MaxAxes];
-	reprap.GetMove().GetHeldPosition(ms, machineCoords);
+	const bool known = reprap.GetMove().GetHeldPosition(ms, machineCoords);
 	reprap.GetMove().InverseAxisAndBedTransform(machineCoords, ms.currentTool);
 	ToolOffsetInverseTransform(ms, machineCoords, coords);
+	return known;
 }
 
 // The pause restore point doubles as the feed hold position, so that G1 R1 and the object model show where the hold stopped.
@@ -1497,7 +1510,10 @@ void GCodes::SaveHoldRestorePoints() noexcept
 			{
 				RestorePoint& rp = ms.GetPauseRestorePoint();
 				ms.SavePosition(PauseRestorePointNumber, numVisibleAxes, rp.originalFeedRate, noFilePosition);		// no single channel owns a hold, so the feed rate stays as it was
-				GetHeldUserPosition(ms, rp.moveCoords);
+				if (!GetHeldUserPosition(ms, rp.moveCoords))
+				{
+					SetPositionUnknown();				// the restore point is only a placeholder, so nothing may move to it before homing
+				}
 			}
 			reprap.MoveUpdated();
 		}

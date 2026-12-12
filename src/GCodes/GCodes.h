@@ -134,6 +134,7 @@ public:
 	void SetAxisIsHomed(unsigned int axis) noexcept;							// Tell us that the axis is now homed
 	void SetAxisNotHomed(unsigned int axis) noexcept;							// Tell us that the axis is not homed
 	void SetAllAxesNotHomed() noexcept;											// Flag all axes as not homed
+	void SetPositionUnknown() noexcept;											// A forward transform failed: require homing before any Cartesian move. Safe with the Move task locked out
 
 	float GetPrimarySpeedFactor() const noexcept { return moveStates[0].speedFactor; }	// Return the current speed factor as a fraction
 	float GetExtrusionFactor(size_t extruder) noexcept;							// Return the current extrusion factor for the specified extruder
@@ -504,7 +505,7 @@ private:
 	void StopAndAbortMotion(const GCodeBuffer& requester) noexcept;							// M25.1 S1: stop, drop the queued moves, abort the print and the macros on all channels but the requester's
 	void DiscardQueuedMotion() noexcept;													// Stop as soon as the jerk limits allow and drop all queued moves, ending any feed hold
 	void RestoreReadAheadPositions() noexcept;												// After a feed hold with jogs, give the held streams their read-ahead user positions back
-	void GetHeldUserPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept;	// Where the feed hold stopped this motion system, in user coordinates
+	bool GetHeldUserPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept;	// Where the feed hold stopped this motion system, in user coordinates, returning false if it is unknown
 	void SaveHoldRestorePoints() noexcept;													// Once per feed hold, put the held position into the pause restore point unless a pause owns it
 	void DiscardJobReadAhead() noexcept;													// Drop what the job channels have read beyond the moves just discarded, as a pause does
 	bool DoSynchronousPause(GCodeBuffer& gb, PrintPausedReason reason, GCodeState newState) noexcept;	// Pause the print due to a command in the file itself
@@ -764,6 +765,7 @@ private:
 	bool isFlashing;							// Is a new firmware binary going to be flashed?
 	std::atomic<bool> stopAndAbortRequested = false;	// Set by an input task when it swallowed an urgent M25.1 S1 that the Main task must carry out
 	bool holdRestorePointSaved = false;			// True once the current feed hold has been offered to the pause restore point
+	std::atomic<bool> positionUnknownPending = false;	// Set by SetPositionUnknown, the Main task then reports it and updates the tools
 #if SUPPORT_PANELDUE_FLASH
 	bool isFlashingPanelDue;					// Are we in the process of flashing PanelDue?
 #endif

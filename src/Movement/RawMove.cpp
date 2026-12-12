@@ -604,7 +604,10 @@ LogicalDrivesBitmap MovementState::AllocateAxes(AxesBitmap axes, ParameterLetter
 		if (!drivesNeeded.IsEmpty())
 		{
 			move.SetLastEndpoints(msNumber, drivesNeeded, lastKnownEndpoints);
-			move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), raw.coords);
+			if (!move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), raw.coords))
+			{
+				reprap.GetGCodes().SetPositionUnknown();
+			}
 			move.UpdateStartCoordinates(msNumber, raw.coords);			// keep the ring in step with the motor-rounded coordinates, else the next move sees a sub-step delta on every axis
 			move.InverseAxisAndBedTransform(raw.coords, currentTool);
 		}
@@ -628,7 +631,10 @@ LogicalDrivesBitmap MovementState::AllocateDrives(LogicalDrivesBitmap drivesNeed
 		raw.logicalDrivesOwned |= drivesNeeded;
 		raw.axesAndExtrudersOwned |= affectedAxes;
 		move.SetLastEndpoints(msNumber, drivesNeeded, lastKnownEndpoints);
-		move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), raw.coords);
+		if (!move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), raw.coords))
+		{
+			reprap.GetGCodes().SetPositionUnknown();
+		}
 		move.UpdateStartCoordinates(msNumber, raw.coords);
 		move.InverseAxisAndBedTransform(raw.coords, currentTool);
 	}
@@ -657,7 +663,10 @@ void MovementState::UpdateCoordinatesFromLastKnownEndpoints() noexcept
 {
 	float machinePosition[MaxAxes];
 	Move& move = reprap.GetMove();
-	move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), machinePosition);
+	if (!move.MotorStepsToCartesian(lastKnownEndpoints, reprap.GetGCodes().GetVisibleAxes(), reprap.GetGCodes().GetTotalAxes(), machinePosition))
+	{
+		reprap.GetGCodes().SetPositionUnknown();
+	}
 	memcpyf(raw.coords, machinePosition, reprap.GetGCodes().GetTotalAxes());
 	move.UpdateStartCoordinates(msNumber, machinePosition);			// keep the ring in step with the motor-rounded coordinates, else the next move sees a sub-step delta on every axis
 	move.InverseAxisAndBedTransform(raw.coords, currentTool);

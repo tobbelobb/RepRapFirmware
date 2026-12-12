@@ -144,7 +144,7 @@ public:
 	void SetDriveCoordinate(size_t drive, int32_t ep) noexcept;										// Force an end point
 	const hp_physics_move_transition& GetPhysicsTransition() const noexcept { return physicsTransition; }
 	void SetFeedRate(float rate) noexcept { requestedSpeed = rate; }
-	void GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept;					// Calculate the machine axis coordinates (after bed and skew correction) at the end of this move
+	bool GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept;					// Calculate the machine axis coordinates (after bed and skew correction) at the end of this move, returning false if the position is unknown
 
 	FilePosition GetFilePosition() const noexcept { return filePos; }
 	int8_t GetGCommandNumber() const noexcept { return gCommandNumber; }

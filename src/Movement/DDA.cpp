@@ -1146,11 +1146,12 @@ void DDA::SetDriveCoordinate(size_t drive, int32_t ep) noexcept
 	endPoint[drive] = ep;
 }
 
-// Get a Cartesian end coordinate from this move
-void DDA::GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept
+// Get a Cartesian end coordinate from this move.
+// Returns false if the kinematics could not convert the end point; returnedCoords then holds a placeholder that must not be used for motion.
+bool DDA::GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept
 {
 	const size_t totalAxes = reprap.GetGCodes().GetTotalAxes();
-	reprap.GetMove().MotorStepsToCartesian(endPoint, reprap.GetGCodes().GetVisibleAxes(), totalAxes, returnedCoords);
+	return reprap.GetMove().MotorStepsToCartesian(endPoint, reprap.GetGCodes().GetVisibleAxes(), totalAxes, returnedCoords);
 }
 
 // Dispatch this DDA to the move segment queue for execution.

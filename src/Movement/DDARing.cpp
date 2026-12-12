@@ -633,9 +633,9 @@ bool DDARing::SetWaitingToEmpty() noexcept
 }
 
 // Return the untransformed machine coordinates
-void DDARing::GetCurrentMachinePosition(float m[MaxAxes]) const noexcept
+bool DDARing::GetCurrentMachinePosition(float m[MaxAxes]) const noexcept
 {
-	addPointer->GetPrevious()->GetEndCoordinates(m);
+	return addPointer->GetPrevious()->GetEndCoordinates(m);
 }
 
 void DDARing::GetLastEndpoints(LogicalDrivesBitmap logicalDrives, int32_t returnedEndpoints[MaxAxesPlusExtruders]) const noexcept
@@ -820,7 +820,10 @@ bool DDARing::PauseMoves(MovementState& ms) noexcept
 	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
-	prevDda->GetEndCoordinates(startCoordinates);
+	if (!prevDda->GetEndCoordinates(startCoordinates))
+	{
+		reprap.GetGCodes().SetPositionUnknown();			// the restore point is only a placeholder, so nothing may move to it before homing
+	}
 	RestorePoint& rp = ms.GetPauseRestorePoint();
 	memcpyf(rp.moveCoords, joggedWhileHeld ? heldCoords : startCoordinates, ARRAY_SIZE(rp.moveCoords));
 	reprap.GetMove().InverseAxisAndBedTransform(rp.moveCoords, prevDda->GetTool());
@@ -982,7 +985,7 @@ void DDARing::Hold() noexcept
 		{
 			holdBarrier = FindStopPoint();
 		}
-		holdBarrier->GetPrevious()->GetEndCoordinates(heldCoords);	// the machine stops here, jogs start from here and the release returns here
+		heldPositionKnown = holdBarrier->GetPrevious()->GetEndCoordinates(heldCoords);	// the machine stops here, jogs start from here and the release returns here
 		memcpyf(jogCoords, heldCoords, MaxAxes);
 		jogged = false;
 	}
@@ -1033,7 +1036,8 @@ void DDARing::CutHomingMove(DDA *cdda) noexcept
 	// CancelHomingMoveInFlight already moved cdda's endpoints to where the motors stopped.
 	RebuildPlannedState(cdda->GetNext());
 	// The cut move expires as soon as its drives have stopped, so without a remainder the ring would run empty and GCodes would take the move as complete
-	cdda->GetEndCoordinates(startCoordinates);
+	// If this transform fails, Hold finds the held position unknown and the standstill re-read after the homing move clears the homed axes
+	(void)cdda->GetEndCoordinates(startCoordinates);
 	// Raw motor moves (kinematics that home individual drives) carry motor positions in mm rather than axis coordinates, so freeze those from the motor endpoints
 	homingAxesStopped.Iterate([this, cdda](unsigned int axis, unsigned int) noexcept
 								{
@@ -1067,7 +1071,7 @@ void DDARing::ReleaseHold(bool returnToHeldPosition) noexcept
 		return;
 	}
 
-	if (jogged && returnToHeldPosition)
+	if (jogged && returnToHeldPosition && heldPositionKnown)
 	{
 		RawMove back = lastJog;									// same tool, feed rate and ownership as the jog, so the return looks like the jog that caused it
 		memcpyf(back.coords, heldCoords, MaxAxes);
@@ -1121,9 +1125,10 @@ MovementError DDARing::AddHoldJog(const RawMove& nextMove, bool doMotorMapping) 
 {
 	TaskCriticalSectionLocker lock;								// the Main task may be releasing the hold at the same time
 
-	if (holdBarrier == nullptr)
+	if (holdBarrier == nullptr || !heldPositionKnown)
 	{
-		return MovementError::noMovement;						// the hold ended before the Move task got to this jog, and running it behind the released moves would be worse than losing it
+		return MovementError::noMovement;						// the hold ended before the Move task got to this jog, and running it behind the released moves would be worse than losing it;
+																// or the held position is unknown, so a jog has no valid start
 	}
 
 	const MovementError err = InsertBeforeBarrier(nextMove, doMotorMapping);
@@ -1259,7 +1264,10 @@ void DDARing::StopMoves(MovementState& ms, float stopCoords[MaxAxes]) noexcept
 	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
-	prevDda->GetEndCoordinates(startCoordinates);
+	if (!prevDda->GetEndCoordinates(startCoordinates))
+	{
+		reprap.GetGCodes().SetPositionUnknown();			// the stop position is only a placeholder, so no Cartesian move may start from it before homing
+	}
 	memcpyf(stopCoords, startCoordinates, MaxAxes);
 	reprap.GetMove().InverseAxisAndBedTransform(stopCoords, prevDda->GetTool());
 }
@@ -1355,7 +1363,10 @@ bool DDARing::LowPowerOrStallPause(MovementState& ms) noexcept
 	RebuildPlannedState(addPointer);
 	DDA * const prevDda = addPointer->GetPrevious();
 	ms.UpdateOwnedDriveLastEndpoints(prevDda->DriveCoordinates());
-	prevDda->GetEndCoordinates(startCoordinates);
+	if (!prevDda->GetEndCoordinates(startCoordinates))
+	{
+		reprap.GetGCodes().SetPositionUnknown();			// the restore point is only a placeholder, so nothing may move to it before homing
+	}
 	memcpyf(rp.moveCoords, startCoordinates, ARRAY_SIZE(rp.moveCoords));
 	reprap.GetMove().InverseAxisAndBedTransform(rp.moveCoords, prevDda->GetTool());
 
