@@ -399,8 +399,8 @@ public:
 	void CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
 	void CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition) noexcept;
 	void OnCoordinatesRebased(AxesBitmap rebasedAxes, const float machinePos[MaxAxes]) noexcept;
-	void MotorStepsToCartesian(const int32_t motorPos[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept;
-																							// Convert motor coordinates to machine coordinates
+	bool MotorStepsToCartesian(const int32_t motorPos[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept;
+																							// Convert motor coordinates to machine coordinates, returning false if the position is unknown
 	const char *_ecv_array GetGeometryString() const noexcept { return kinematics->GetName(); }
 	bool IsAccessibleProbePoint(float axesCoords[MaxAxes], AxesBitmap axes) const noexcept;
 

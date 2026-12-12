@@ -49,6 +49,7 @@ public:
 	// Explicit physical storage initialization (M666 D1): requires standstill and uniform drums at M666 T preload.
 	void InitializePhysicalStorageState(const float machinePos[] = nullptr, const int32_t endpoints[] = nullptr) noexcept;
 	void MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept override;
+	bool TryMotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept override;
 	bool SupportsAutoCalibration() const noexcept override { return true; }
 	bool IsReachable(float axesCoords[MaxAxes], AxesBitmap axes) const noexcept override;
 	void SetCalibrationDefaults() noexcept override { Init(false); }
@@ -170,6 +171,9 @@ private:
 	mutable bool flexChangePending = false;
 	int32_t motorPosBeforeFlexChange[HANGPRINTER_MAX_ANCHORS] = { 0 };
 	float posBeforeFlexChange[3] = { 0.0F };
+	// Last Cartesian position that was planned, set by G92 or reconstructed from the motors. A failed forward transform
+	// reports it instead of leaving motor positions in the caller's Cartesian array; the caller treats it as unknown.
+	mutable float lastCartesianPos[3] = { 0.0F };
 
 	bool ignoreGravity = false;
 	bool ignorePretension = false;

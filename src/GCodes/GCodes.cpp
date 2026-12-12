@@ -1999,7 +1999,13 @@ bool GCodes::LockMovementSystemAndWaitForStandstill(GCodeBuffer& gb, MovementSys
 	{
 		ms.positionMayBeInaccurate = false;
 		ms.UpdateOwnedDriveEndpointsFromMotors();			// need to do this if the move was stopped prematurely e.g. due to an endstop switch or a Z probe
-		move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords);
+		if (!move.MotorStepsToCartesian(MovementState::GetLastKnownEndpoints(), numVisibleAxes, numTotalAxes, ms.raw.coords))
+		{
+			// The motors (e.g. after G1 H2 moves) are somewhere the kinematics cannot convert to a Cartesian position.
+			// The coordinates now hold only a Cartesian fallback, so require homing before the next move that needs them.
+			SetAllAxesNotHomed();
+			platform.Message(WarningMessage, "Motor positions do not correspond to a known position, so the axes are no longer homed\n");
+		}
 		move.UpdateStartCoordinates(ms.GetNumber(), ms.raw.coords);
 		move.InverseAxisAndBedTransform(ms.raw.coords, ms.currentTool);
 		UpdateUserPositionFromMachinePosition(gb, ms);

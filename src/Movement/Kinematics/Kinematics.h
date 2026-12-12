@@ -139,6 +139,15 @@ public:
 	// 'machinePos' is the output set of converted axis and extruder positions
 	virtual void MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept = 0;
 
+	// As MotorStepsToCartesian, but return false if the motor positions could not be converted to a Cartesian position,
+	// e.g. because an iterative forward transform failed. Even then 'machinePos' receives Cartesian coordinates
+	// (a kinematics-specific fallback), never the motor positions, but the caller must treat the position as unknown.
+	virtual bool TryMotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept
+	{
+		MotorStepsToCartesian(motorPos, stepsPerMm, numVisibleAxes, numTotalAxes, machinePos);
+		return true;
+	}
+
 	// Return true if the kinematics supports auto calibration based on bed probing.
 	// Normally returns false, but overridden for delta kinematics and kinematics with multiple independently-drive Z leadscrews.
 	virtual bool SupportsAutoCalibration() const noexcept { return false; }

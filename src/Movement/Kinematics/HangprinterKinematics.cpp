@@ -1098,6 +1098,7 @@ MovementError HangprinterKinematics::PlanMove(const float machinePos[], const fl
 		hp_physics_transition_clear(&transition);
 		return result;
 	}
+	memcpyf(lastCartesianPos, machinePos, 3);
 	transition.active_flags = histTracked ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
 	transition.generation = plannedState.generation;
 	transition.num_axes = (uint16_t)numAnchors;
@@ -1275,6 +1276,7 @@ void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const f
 		return;
 	}
 	RebaseSinglePhysicsStateToPose(plannedState, machinePos);
+	memcpyf(lastCartesianPos, machinePos, 3);
 	if (!reprap.GetMove().IsSimulating())
 	{
 		RebaseSinglePhysicsStateToPose(executedState, machinePos);
@@ -1706,6 +1708,14 @@ HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
 // Convert motor coordinates to machine coordinates.
 void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept
 {
+	(void)TryMotorStepsToCartesian(motorPos, stepsPerMm, numVisibleAxes, numTotalAxes, machinePos);
+}
+
+// Convert motor coordinates to machine coordinates, returning false if the forward transform failed (no convergence,
+// cost above the acceptance threshold or a pose outside the allowed region). Then machinePos gets the last known
+// Cartesian position, never the motor positions the caller may have left in it (e.g. after a G1 H2 move).
+bool HangprinterKinematics::TryMotorStepsToCartesian(const int32_t motorPos[], const float stepsPerMm[], size_t numVisibleAxes, size_t numTotalAxes, float machinePos[]) const noexcept
+{
 	if (flexChangePending)
 	{
 		bool unchanged = true;
@@ -1716,12 +1726,19 @@ void HangprinterKinematics::MotorStepsToCartesian(const int32_t motorPos[], cons
 		if (unchanged)
 		{
 			memcpyf(machinePos, posBeforeFlexChange, 3);
-			return;
+			memcpyf(lastCartesianPos, posBeforeFlexChange, 3);
+			return true;
 		}
 		flexChangePending = false;
 	}
 
-    ReconstructAtSheaveState(motorPos, nullptr, 0, machinePos);
+	if (ReconstructAtSheaveState(motorPos, nullptr, 0, machinePos))
+	{
+		memcpyf(lastCartesianPos, machinePos, 3);
+		return true;
+	}
+	memcpyf(machinePos, lastCartesianPos, 3);
+	return false;
 }
 
 bool HangprinterKinematics::ReconstructAtPhysicsState(const int32_t motorPos[], const hp_physics_state& state,
