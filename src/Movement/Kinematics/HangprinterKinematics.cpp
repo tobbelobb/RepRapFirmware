@@ -773,75 +773,111 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 				}
 			}
 		}
-        uint32_t unsignedAnchorMode = (uint32_t)anchorMode;
-        if (gb.TryGetUIValue('A', unsignedAnchorMode, geometryParamSeen)) {
-            if (unsignedAnchorMode > (uint32_t)HangprinterAnchorMode::CubeCorner
-                || (unsignedAnchorMode == (uint32_t)HangprinterAnchorMode::CubeCorner && numAnchors != 8)) {
-                reply.copy("Anchor mode must be 0..3; CubeCorner requires exactly 8 anchors");
-                error = true;
-                return false;
-            }
-            anchorMode = (HangprinterAnchorMode)unsignedAnchorMode;
-        }
-		gb.TryGetFloatArray('R', numAnchors, spoolRadii, geometryParamSeen);
-		gb.TryGetUIArray('U', numAnchors, mechanicalAdvantage, geometryParamSeen);
-		gb.TryGetUIArray('O', numAnchors, linesPerSpool, geometryParamSeen);
-		gb.TryGetUIArray('N', numAnchors, linesPerAxis, geometryParamSeen);
-		gb.TryGetUIArray('L', numAnchors, motorGearTeeth, geometryParamSeen);
-		gb.TryGetUIArray('H', numAnchors, spoolGearTeeth, geometryParamSeen);
-		gb.TryGetUIArray('J', numAnchors, fullStepsPerMotorRev, geometryParamSeen);
-		gb.TryGetFValue('W', moverWeight_kg, geometryParamSeen);
-		gb.TryGetFloatArray('I', numAnchors, minForce_Newton, geometryParamSeen);
-		gb.TryGetFloatArray('X', numAnchors, maxForce_Newton, geometryParamSeen);
-		gb.TryGetFloatArray('Y', numAnchors, guyWireLengths, geometryParamSeen);
-		gb.TryGetFloatArray('E', 3 * numAnchors, attachments[0], geometryParamSeen);
-		gb.TryGetFloatArray('C', numAnchors, torqueConstants, geometryParamSeen);
-		gb.TryGetFloatArray('T', numAnchors, homeTension, geometryParamSeen);
+		// Parse the remaining values into local copies. A rejected command, including an array with the wrong
+		// number of values, must leave every live setting unchanged (as M669 does), so nothing is assigned until
+		// the whole command has parsed and validated.
+		uint32_t unsignedAnchorMode = (uint32_t)anchorMode;
+		if (gb.TryGetUIValue('A', unsignedAnchorMode, geometryParamSeen)
+			&& (unsignedAnchorMode > (uint32_t)HangprinterAnchorMode::CubeCorner
+				|| (unsignedAnchorMode == (uint32_t)HangprinterAnchorMode::CubeCorner && numAnchors != 8)))
+		{
+			reply.copy("Anchor mode must be 0..3; CubeCorner requires exactly 8 anchors");
+			error = true;
+			return false;
+		}
+		float newSpoolRadii[HANGPRINTER_MAX_ANCHORS], newMinForce[HANGPRINTER_MAX_ANCHORS], newMaxForce[HANGPRINTER_MAX_ANCHORS];
+		float newGuyWire[HANGPRINTER_MAX_ANCHORS], newTorque[HANGPRINTER_MAX_ANCHORS], newHomeTension[HANGPRINTER_MAX_ANCHORS];
+		float newAttachments[HANGPRINTER_MAX_ANCHORS][3];
+		uint32_t newMA[HANGPRINTER_MAX_ANCHORS], newLinesPerSpool[HANGPRINTER_MAX_ANCHORS], newLinesPerAxis[HANGPRINTER_MAX_ANCHORS];
+		uint32_t newMotorGear[HANGPRINTER_MAX_ANCHORS], newSpoolGear[HANGPRINTER_MAX_ANCHORS], newFullSteps[HANGPRINTER_MAX_ANCHORS];
+		memcpyf(newSpoolRadii, oldSpoolRadii, nA);
+		memcpyf(newMinForce, oldMinForce, nA);
+		memcpyf(newMaxForce, oldMaxForce, nA);
+		memcpyf(newGuyWire, oldGuyWire, nA);
+		memcpyf(newTorque, oldTorque, nA);
+		memcpyf(newHomeTension, oldHomeTension, nA);
+		memcpyf(newAttachments[0], oldAttachments[0], 3 * nA);
+		memcpy(newMA, oldMA, nA * sizeof(uint32_t));
+		memcpy(newLinesPerSpool, oldLinesPerSpool, nA * sizeof(uint32_t));
+		memcpy(newLinesPerAxis, oldLinesPerAxis, nA * sizeof(uint32_t));
+		memcpy(newMotorGear, oldMotorGear, nA * sizeof(uint32_t));
+		memcpy(newSpoolGear, oldSpoolGear, nA * sizeof(uint32_t));
+		memcpy(newFullSteps, oldFullSteps, nA * sizeof(uint32_t));
+		float newMoverWeight_kg = moverWeight_kg;
+		bool newIgnoreGravity = ignoreGravity;
+		bool newIgnorePretension = ignorePretension;
+		gb.TryGetFloatArray('R', nA, newSpoolRadii, geometryParamSeen);
+		gb.TryGetUIArray('U', nA, newMA, geometryParamSeen);
+		gb.TryGetUIArray('O', nA, newLinesPerSpool, geometryParamSeen);
+		gb.TryGetUIArray('N', nA, newLinesPerAxis, geometryParamSeen);
+		gb.TryGetUIArray('L', nA, newMotorGear, geometryParamSeen);
+		gb.TryGetUIArray('H', nA, newSpoolGear, geometryParamSeen);
+		gb.TryGetUIArray('J', nA, newFullSteps, geometryParamSeen);
+		gb.TryGetFValue('W', newMoverWeight_kg, geometryParamSeen);
+		gb.TryGetFloatArray('I', nA, newMinForce, geometryParamSeen);
+		gb.TryGetFloatArray('X', nA, newMaxForce, geometryParamSeen);
+		gb.TryGetFloatArray('Y', nA, newGuyWire, geometryParamSeen);
+		gb.TryGetFloatArray('E', 3 * nA, newAttachments[0], geometryParamSeen);
+		gb.TryGetFloatArray('C', nA, newTorque, geometryParamSeen);
+		gb.TryGetFloatArray('T', nA, newHomeTension, geometryParamSeen);
+		bool newFlexEnabled = flexEnabled;
+		FlexAlgorithm newFlexAlgorithm = flexAlgorithm;
 		int32_t flexCommand = 0;
 		if (gb.TryGetIValue('F', flexCommand, seenFlexParam))
 		{
-			bool validFlex = true;
 			if (flexCommand == 0)
 			{
-				flexEnabled = false;
+				newFlexEnabled = false;
 			}
 			else if (flexCommand == 1)
 			{
-				flexEnabled = true;
-				flexAlgorithm = FlexAlgorithm::Qp;
+				newFlexEnabled = true;
+				newFlexAlgorithm = FlexAlgorithm::Qp;
 			}
 			else if (flexCommand == 2)
 			{
-				flexEnabled = true;
-				flexAlgorithm = FlexAlgorithm::Tikhonov;
+				newFlexEnabled = true;
+				newFlexAlgorithm = FlexAlgorithm::Tikhonov;
 			}
 			else
 			{
-				reply.catf("Unknown flex algorithm: %d\n", (int)flexCommand);
+				reply.printf("Unknown flex algorithm: %d", (int)flexCommand);
 				error = true;
-				validFlex = false;
-			}
-			if (validFlex)
-			{
-				seenFlexParam = true;
-			}
-			else
-			{
-				seenFlexParam = false;
+				return false;
 			}
 		}
-		gb.TryGetBValue('B', ignoreGravity, geometryParamSeen);
-		gb.TryGetBValue('P', ignorePretension, geometryParamSeen);
+		gb.TryGetBValue('B', newIgnoreGravity, geometryParamSeen);
+		gb.TryGetBValue('P', newIgnorePretension, geometryParamSeen);
 		bool resetDrumState = false;
 		bool seenDrumReset = false;
 		gb.TryGetBValue('D', resetDrumState, seenDrumReset);
-		// Assign the spool model only after every other value parsed and validated.
-		if (springSeen && !error)
+
+		// Everything parsed and validated: make the new values live.
+		anchorMode = (HangprinterAnchorMode)unsignedAnchorMode;
+		memcpyf(spoolRadii, newSpoolRadii, nA);
+		memcpy(mechanicalAdvantage, newMA, nA * sizeof(uint32_t));
+		memcpy(linesPerSpool, newLinesPerSpool, nA * sizeof(uint32_t));
+		memcpy(linesPerAxis, newLinesPerAxis, nA * sizeof(uint32_t));
+		memcpy(motorGearTeeth, newMotorGear, nA * sizeof(uint32_t));
+		memcpy(spoolGearTeeth, newSpoolGear, nA * sizeof(uint32_t));
+		memcpy(fullStepsPerMotorRev, newFullSteps, nA * sizeof(uint32_t));
+		moverWeight_kg = newMoverWeight_kg;
+		memcpyf(minForce_Newton, newMinForce, nA);
+		memcpyf(maxForce_Newton, newMaxForce, nA);
+		memcpyf(guyWireLengths, newGuyWire, nA);
+		memcpyf(attachments[0], newAttachments[0], 3 * nA);
+		memcpyf(torqueConstants, newTorque, nA);
+		memcpyf(homeTension, newHomeTension, nA);
+		flexEnabled = newFlexEnabled;
+		flexAlgorithm = newFlexAlgorithm;
+		ignoreGravity = newIgnoreGravity;
+		ignorePretension = newIgnorePretension;
+		if (springSeen)
 		{
 			springKPerUnitLength = newSpringKPerUnitLength;
 			geometryParamSeen = true;
 		}
-		if (spoolModelSeen && !error)
+		if (spoolModelSeen)
 		{
 			spoolBuildupFactor = newSpoolBuildupFactor;
 			spoolFlattening = newSpoolFlattening;
@@ -849,7 +885,7 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			geometryParamSeen = true;
 		}
 		const bool nonStorageOnlyGeometryParamSeen = geometryParamSeen;
-		if (initialStorageSeen && !error)
+		if (initialStorageSeen)
 		{
 			memcpyf(initialStorageTension, newInitialStorageTension, nA);
 			geometryParamSeen = true;
