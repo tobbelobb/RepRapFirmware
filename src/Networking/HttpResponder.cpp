@@ -1515,17 +1515,16 @@ void HttpResponder::ProcessRequest() noexcept
 					}
 					trimmed = trimmed.substr(first, last - first + 1);
 
-					const std::string response = GCodeInjector::Instance().ExecuteBlocking(trimmed);
+					hostResponseBody = GCodeInjector::Instance().ExecuteBlocking(trimmed);
 
 					outBuf->copy("HTTP/1.1 200 OK\r\n"
 								 "Cache-Control: no-cache, no-store, must-revalidate\r\n"
 								 "Pragma: no-cache\r\n"
 								 "Expires: 0\r\n"
 								 "Content-Type: text/plain\r\n");
-					outBuf->catf("Content-Length: %u\r\n", static_cast<unsigned int>(response.size()));
+					outBuf->catf("Content-Length: %u\r\n", static_cast<unsigned int>(hostResponseBody.size()));
 					AddCorsHeader();
 					outBuf->cat("Connection: close\r\n\r\n");
-					outBuf->cat(response.c_str());
 					Commit();
 					return;
 				}

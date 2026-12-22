@@ -83,6 +83,26 @@ void NetworkResponder::SendData() noexcept
 		}
 	}
 
+#if RRF_HOST_BUILD
+	// /machine/code captures can exceed the entire firmware buffer pool.
+	// Send the body after the headers, resuming on the next spin if blocked.
+	if (hostResponseOffset < hostResponseBody.size() && !terminateResponder)
+	{
+		const auto data = reinterpret_cast<const uint8_t*>(hostResponseBody.data());
+		hostResponseOffset += skt->Send(data + hostResponseOffset, hostResponseBody.size() - hostResponseOffset);
+		if (hostResponseOffset < hostResponseBody.size())
+		{
+			if (!skt->CanSend())
+			{
+				ConnectionLost();
+			}
+			return;
+		}
+	}
+	std::string().swap(hostResponseBody);
+	hostResponseOffset = 0;
+#endif
+
 	// If we get here then there are no output buffers left to send
 
 #if HAS_MASS_STORAGE
@@ -161,6 +181,10 @@ void NetworkResponder::SendData() noexcept
 // This is called when we lose a connection or when we are asked to terminate. Overridden in some derived classes.
 void NetworkResponder::ConnectionLost() noexcept
 {
+#if RRF_HOST_BUILD
+	std::string().swap(hostResponseBody);
+	hostResponseOffset = 0;
+#endif
 	OutputBuffer::ReleaseAll(outBuf);
 	outStack.ReleaseAll();
 

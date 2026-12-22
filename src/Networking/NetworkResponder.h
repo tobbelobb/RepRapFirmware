@@ -9,6 +9,9 @@
 #define SRC_NETWORKING_NETWORKRESPONDER_H_
 
 #include <RepRapFirmware.h>
+#if RRF_HOST_BUILD
+# include <string>
+#endif
 #include <Platform/RepRap.h>
 #include "NetworkDefs.h"
 #include <Storage/FileData.h>
@@ -83,6 +86,10 @@ protected:
 	uint32_t timer;										// a general purpose millisecond timer
 
 	// Buffers for sending responses
+#if RRF_HOST_BUILD
+	std::string hostResponseBody;
+	size_t hostResponseOffset = 0;
+#endif
 	OutputBuffer *_ecv_null outBuf;
 	OutputStack outStack;								// not volatile because only one task accesses it
 #if HAS_MASS_STORAGE
