@@ -6,6 +6,7 @@
 #include <Platform/Event.h>
 #include <PrintMonitor/PrintMonitor.h>
 #include <Movement/Move.h>
+#include <Movement/Kinematics/HangprinterKinematics.h>
 #include <Tools/Tool.h>
 #include <Heating/Heat.h>
 #include <Endstops/ZProbe.h>
@@ -386,6 +387,13 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 				gb.SetState(GCodeState::homing2);
 				if (!DoFileMacro(gb, nextHomingFileName.c_str(), false, SystemHelperMacroCode))
 				{
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+					if (move.GetKinematics().GetLegacyType() == KinematicsType::hangprinter)
+					{
+						stateMachineResult = StartHangprinterHoming(gb, reply);
+						break;
+					}
+#endif
 					reply.printf("Homing file %s not found", nextHomingFileName.c_str());
 					stateMachineResult = GCodeResult::error;
 					toBeHomed.Clear();
@@ -415,6 +423,82 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 			}
 		}
 		break;
+
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+	case GCodeState::hangprinterHoming1:				// searching for the nozzle with torque mode and encoders
+		{
+			auto& kin = static_cast<HangprinterKinematics&>(move.GetKinematics());
+			float foundPos[3];
+			stateMachineResult = kin.ContinueHoming(foundPos, reply);
+			if (stateMachineResult == GCodeResult::notFinished)
+			{
+				stateMachineResult = GCodeResult::ok;
+			}
+			else if (stateMachineResult != GCodeResult::ok)
+			{
+				if (!IsHomingFile(gb))
+				{
+					toBeHomed.Clear();
+				}
+				gb.SetState(GCodeState::normal);
+			}
+			else
+			{
+				// Tell the motion system where the nozzle is, then go to the origin the normal way
+				memcpyf(ms.raw.coords, foundPos, 3);
+				ToolOffsetInverseTransform(ms);
+				ms.SetNewPositionOfOwnedAxes(AxesBitmap::MakeLowestNBits(3));
+				platform.Message(gb.GetResponseMessageType(), reply.c_str());
+				platform.Message(gb.GetResponseMessageType(), "\n");
+				reply.Clear();
+
+				// The nozzle rests on the bed, so lift it first
+				constexpr float LiftHeight = 3.0;
+				SetMoveBufferDefaults(ms);
+				ms.raw.coords[Z_AXIS] = max<float>(foundPos[Z_AXIS], 0.0) + LiftHeight;
+				ms.raw.feedRate = ConvertSpeedFromMmPerSec(100.0);
+				ms.raw.linearAxesMentioned = true;
+				NewSingleSegmentMoveAvailable(ms);
+				gb.AdvanceState();
+			}
+		}
+		break;
+
+	case GCodeState::hangprinterHoming2:				// lifting the nozzle off the bed
+		if (!ms.segmentsLeft)
+		{
+			SetMoveBufferDefaults(ms);
+			memset((void*)ms.raw.coords, 0, 3 * sizeof(ms.raw.coords[0]));
+			ms.raw.feedRate = ConvertSpeedFromMmPerSec(100.0);
+			ms.raw.linearAxesMentioned = true;
+			NewSingleSegmentMoveAvailable(ms);
+			gb.AdvanceState();
+		}
+		break;
+
+	case GCodeState::hangprinterHoming3:				// on the way to the origin
+		if (LockCurrentMovementSystemAndWaitForStandstill(gb))
+		{
+			gb.AdvanceState();
+		}
+		break;
+
+	case GCodeState::hangprinterHoming4:				// at the origin
+		stateMachineResult = static_cast<HangprinterKinematics&>(move.GetKinematics()).ReferenceEncodersAtOrigin(reply);
+		for (size_t axis = 0; axis < numVisibleAxes; ++axis)
+		{
+			SetAxisIsHomed(axis);
+		}
+		if (IsHomingFile(gb))
+		{
+			gb.SetState(GCodeState::normal);				// carry on with homeall.g, which ends in homing2
+		}
+		else
+		{
+			gb.SetState(GCodeState::homing2);
+		}
+		break;
+#endif
 
 	case GCodeState::toolChange0: 						// run tfree for the old tool (if any)
 	case GCodeState::m109ToolChange0:					// run tfree for the old tool (if any)
@@ -2063,6 +2147,16 @@ void GCodes::AbortStateMachine(GCodeBuffer& gb) noexcept
 		case GCodeState::homing2:
 			toBeHomed.Clear();
 			break;
+
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+		case GCodeState::hangprinterHoming1:
+		case GCodeState::hangprinterHoming2:
+		case GCodeState::hangprinterHoming3:
+		case GCodeState::hangprinterHoming4:
+			static_cast<HangprinterKinematics&>(reprap.GetMove().GetKinematics()).StopHoming();
+			toBeHomed.Clear();
+			break;
+#endif
 
 		case GCodeState::toolChange0:
 		case GCodeState::toolChange1:

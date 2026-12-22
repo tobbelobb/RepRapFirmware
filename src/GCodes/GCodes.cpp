@@ -32,6 +32,7 @@
 #include <Heating/Heat.h>
 #include <Platform/Platform.h>
 #include <Movement/Move.h>
+#include <Movement/Kinematics/HangprinterKinematics.h>
 #include <Movement/MoveDebugFlags.h>
 #include <PrintMonitor/PrintMonitor.h>
 #include <Platform/RepRap.h>
@@ -3827,6 +3828,37 @@ void GCodes::FileMacroCyclesReturn(GCodeBuffer& gb) noexcept
 	}
 }
 
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+
+// Find the nozzle of a Hangprinter with torque mode and encoders, then move to the origin
+GCodeResult GCodes::StartHangprinterHoming(GCodeBuffer& gb, const StringRef& reply) noexcept
+{
+	SetAllAxesNotHomed();
+	const GCodeResult result = static_cast<HangprinterKinematics&>(reprap.GetMove().GetKinematics()).StartHoming(reply);
+	if (result == GCodeResult::ok)
+	{
+		gb.SetState(GCodeState::hangprinterHoming1);
+	}
+	else
+	{
+		if (!IsHomingFile(gb))
+		{
+			toBeHomed.Clear();
+		}
+		gb.SetState(GCodeState::normal);
+	}
+	return result;
+}
+
+// Return true if this G-code comes from a homing file
+bool GCodes::IsHomingFile(const GCodeBuffer& gb) const noexcept
+{
+	const GCodeMachineState *const outer = gb.LatestMachineState().GetPrevious();
+	return outer != nullptr && outer->GetState() == GCodeState::homing2;
+}
+
+#endif
+
 // Home one or more of the axes. Taking the movement lock and syncing has already been done.
 // 'reply' is only written if there is an error.
 GCodeResult GCodes::DoHome(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
@@ -3834,6 +3866,13 @@ GCodeResult GCodes::DoHome(GCodeBuffer& gb, const StringRef& reply) THROWS(GCode
 	// We have the movement lock so we have exclusive access to the homing flags
 	if (toBeHomed.IsNonEmpty())
 	{
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+		if (reprap.GetMove().GetKinematics().GetLegacyType() == KinematicsType::hangprinter)
+		{
+			// G28 in a Hangprinter's homeall.g finds the origin, so that the file can add its own steps before and after
+			return StartHangprinterHoming(gb, reply);
+		}
+#endif
 		reply.copy("G28 may not be used within a homing file");
 		return GCodeResult::error;
 	}

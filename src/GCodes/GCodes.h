@@ -420,6 +420,10 @@ private:
 	void TravelToStartPoint(GCodeBuffer& gb, MovementState& ms) noexcept;							// Set up a move to travel to the resume point
 
 	GCodeResult DoDwell(GCodeBuffer& gb) THROWS(GCodeException);														// Wait for a bit
+#if SUPPORT_HANGPRINTER
+	GCodeResult StartHangprinterHoming(GCodeBuffer& gb, const StringRef& reply) noexcept;			// Find the nozzle with torque mode and encoders
+	bool IsHomingFile(const GCodeBuffer& gb) const noexcept;
+#endif
 	GCodeResult DoHome(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);									// Home some axes
 	GCodeResult SetOrReportOffsets(GCodeBuffer& gb, const StringRef& reply, int code) THROWS(GCodeException);			// Deal with a G10/M568
 	GCodeResult SetPositions(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException);							// Deal with a G92

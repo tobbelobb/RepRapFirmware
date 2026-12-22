@@ -464,9 +464,18 @@ void HangprinterKinematics::Recalc() noexcept
 		float exit[3];
 		distancesOrigin[i] = LineLength(origin, i, exit);
 		attachmentRadiusSq += fsquare(norm(attachments[i]));
-		homeFlex[i] = hp_total_span_extension(homeTension[i], SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i]),
-			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
 	}
+	bool homeTensionSet = false;
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		homeTensionSet = homeTensionSet || homeTension[i] > 0.0F;
+	}
+	if (homeTensionSet || !homeForceFromHoming)
+	{
+		homeForceFromHoming = false;
+		memcpyf(homeForce, homeTension, HANGPRINTER_MAX_ANCHORS);
+	}
+	UpdateHomeFlex();
 	invAttachmentRadius = (attachmentRadiusSq > 1.0e-9F) ? fastSqrtf((float)numAnchors / attachmentRadiusSq) : 0.0F;
 
 	//// Line buildup compensation
@@ -513,6 +522,15 @@ void HangprinterKinematics::Recalc() noexcept
 	ReadODrive3AxisForce({}, StringRef(nullptr, 0), torqueConstants, mechanicalAdvantage, spoolGearTeeth, motorGearTeeth, spoolRadii);
 	SetODrive3TorqueMode({}, 0.0F, StringRef(nullptr, 0), mechanicalAdvantage, spoolGearTeeth, motorGearTeeth, spoolRadii);
 #endif
+}
+
+void HangprinterKinematics::UpdateHomeFlex() noexcept
+{
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		homeFlex[i] = hp_total_span_extension(homeForce[i], SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i]),
+			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+	}
 }
 
 // Set the parameters from a M665, M666 or M669 command
@@ -709,6 +727,18 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 		const size_t nA = numAnchors;
 		const bool oldTracked = IsSpoolHistoryTracked();
 		const HangprinterAnchorMode oldAnchorMode = anchorMode;
+		// The stretch that is in the lines now stays there until the next move, whatever the new parameters say
+		float oldStretch[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+		const bool stretchHeld = plannedStretchApplied && !heldStretchKnown
+								&& (oldPositionKnown || reprap.GetMove().GetCurrentMachinePosition(oldPosition, gb.GetActiveQueueNumber()));
+		if (stretchHeld)
+		{
+			PayoutCorrections(oldPosition, oldStretch, nullptr, &plannedState);
+			for (size_t i = 0; i < numAnchors; ++i)
+			{
+				oldStretch[i] = homeFlex[i] - oldStretch[i];
+			}
+		}
 		const float oldSpoolBuildupFactor = spoolBuildupFactor;
 		const float oldSpoolFlattening = spoolFlattening;
 		const bool oldStrainedSpoolStorage = strainedSpoolStorage;
@@ -1037,6 +1067,11 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			const uint32_t flexValue = flexEnabled ? ((flexAlgorithm == FlexAlgorithm::Tikhonov) ? 2u : 1u) : 0u;
 			reply.lcatf("F%u B%u P%u", static_cast<unsigned int>(flexValue), ignoreGravity ? 1u : 0u, ignorePretension ? 1u : 0u);
 		}
+		if (stretchHeld && (anyParamChanged || seenFlexParam))
+		{
+			memcpyf(heldStretch, oldStretch, HANGPRINTER_MAX_ANCHORS);
+			heldStretchKnown = true;
+		}
 		requiresRehome = nonStorageOnlyGeometryParamSeen;
 		if (geometryParamSeen || (seenDrumReset && resetDrumState))
 		{
@@ -1077,21 +1112,21 @@ MovementError HangprinterKinematics::CartesianToMotorSteps(const float machinePo
 													size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[], bool isCoordinated) const noexcept
 {
 	// Moves are planned by PlanMove. This declares where the motors are when the position is set, so it counts the stretch
-	// only if the motors have already reeled it in.
+	// only if the motors have already reeled it in, and then the stretch they did reel in.
 	hp_physics_move_transition unused;
-	return PoseToMotorSteps(machinePos, plannedStretchApplied, motorPos, unused);
+	return PoseToMotorSteps(machinePos, plannedStretchApplied, true, motorPos, unused);
 }
 
 MovementError HangprinterKinematics::PlanMove(const float machinePos[], const float stepsPerMm[],
 											  size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[],
 											  bool isCoordinated, hp_physics_move_transition& transition) const noexcept
 {
-	const MovementError result = PoseToMotorSteps(machinePos, flexEnabled, motorPos, transition);
+	const MovementError result = PoseToMotorSteps(machinePos, flexEnabled, false, motorPos, transition);
 	transition.active_flags |= flexEnabled ? StretchAppliedFlag : StretchRemovedFlag;
 	return result;
 }
 
-MovementError HangprinterKinematics::PoseToMotorSteps(const float machinePos[], bool applyStretch, int32_t motorPos[],
+MovementError HangprinterKinematics::PoseToMotorSteps(const float machinePos[], bool applyStretch, bool declaring, int32_t motorPos[],
 													  hp_physics_move_transition& transition) const noexcept
 {
 	hp_physics_transition_clear(&transition);
@@ -1103,6 +1138,13 @@ MovementError HangprinterKinematics::PoseToMotorSteps(const float machinePos[], 
 	if (applyStretch)
 	{
 		PayoutCorrections(machinePos, routedLengths, corrections, nullptr, &plannedState, omrNow);
+		if (declaring && heldStretchKnown)
+		{
+			for (size_t i = 0; i < numAnchors; ++i)
+			{
+				corrections[i] = homeFlex[i] - heldStretch[i];
+			}
+		}
 	}
 	else if (histTracked)
 	{
@@ -1192,6 +1234,10 @@ void HangprinterKinematics::PlanRawMotorMove(const int32_t motorPos[], const flo
 void HangprinterKinematics::CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept
 {
 	flexChangePending = false;
+	if (transition.valid && (transition.active_flags & (StretchAppliedFlag | StretchRemovedFlag)) != 0u)
+	{
+		heldStretchKnown = false;
+	}
 	UpdateStretchApplied(plannedStretchApplied, transition);
 	if (ApplyMotorCommit(plannedState, motorPos, transition))
 	{
@@ -1250,8 +1296,16 @@ void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st,
 	RoutedLengths(machinePos, routedLengths);
 	const size_t limit = min<size_t>(numAnchors, (size_t)HP_PHYSICS_MAX_AXES);
 	double targetValues[HANGPRINTER_MAX_ANCHORS] = {};
-	const bool useRest = applyStretch && HasSpanCompliance();
-	if (useRest)
+	const bool useRest = applyStretch && HasSpanCompliance() && !heldStretchKnown;
+	if (applyStretch && heldStretchKnown)
+	{
+		for (size_t i = 0; i < limit; ++i)
+		{
+			targetValues[i] = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], homeFlex[i] - heldStretch[i]);
+		}
+		(void)hp_physics_state_rebase_enc(&st, targetValues);
+	}
+	else if (useRest)
 	{
 		float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 		float elasticCorrections[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
@@ -1317,6 +1371,14 @@ void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const f
 		RebaseSinglePhysicsStateToPose(executedState, machinePos, executedStretchApplied);
 	}
 	flexChangePending = false;
+	if (homeForceFromHoming && !declaringHomedPosition)
+	{
+		// The user has declared a position (G92), so the tension that G28 left at the origin no longer counts
+		homeForceFromHoming = false;
+		memcpyf(homeForce, homeTension, HANGPRINTER_MAX_ANCHORS);
+		UpdateHomeFlex();
+	}
+	declaringHomedPosition = false;
 }
 
 void HangprinterKinematics::OnSimulationModeChanged(SimulationMode simMode) noexcept
@@ -2274,6 +2336,11 @@ GCodeResult HangprinterKinematics::ComputeODrive3TorqueFromForce(DriverId const 
 #if HANGPRINTER_DUAL_CAN
 GCodeResult HangprinterKinematics::SetODrive3TorqueModeInner(DriverId const driver, float const torque_Nm, const StringRef& reply) noexcept
 {
+	return SendODrive3Torque(driver, torque_Nm, true, reply);
+}
+
+GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, float const torque_Nm, bool const enterTorqueMode, const StringRef& reply) noexcept
+{
 	// Get a buffer
 	CanMessageBuffer * buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
 	if (buf == nullptr)
@@ -2288,13 +2355,16 @@ GCodeResult HangprinterKinematics::SetODrive3TorqueModeInner(DriverId const driv
 	memcpy(buf->msg.raw, &torque_Nm, sizeof(torque_Nm));
 	CanInterface::SendPlainMessageNoFree(buf);
 
-	// Enable Torque Control Mode
-	buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_CONTROLLER_MODES);
-	buf->dataLength = 8;
-	buf->remote = false;
-	buf->msg.raw32[0] = CANSimple::CONTROL_MODE_TORQUE_CONTROL;
-	buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
-	CanInterface::SendPlainMessageNoFree(buf);
+	if (enterTorqueMode)
+	{
+		// Enable Torque Control Mode
+		buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_CONTROLLER_MODES);
+		buf->dataLength = 8;
+		buf->remote = false;
+		buf->msg.raw32[0] = CANSimple::CONTROL_MODE_TORQUE_CONTROL;
+		buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
+		CanInterface::SendPlainMessageNoFree(buf);
+	}
 
 	CanMessageBuffer::Free(buf);
 	return GCodeResult::ok;
@@ -2305,33 +2375,33 @@ GCodeResult HangprinterKinematics::SetODrive3TorqueModeInner(DriverId const driv
 GCodeResult HangprinterKinematics::SetODrive3PosMode(DriverId const driver, const StringRef& reply) noexcept
 {
 	HangprinterKinematics::ODriveAnswer const estimate = GetODrive3EncoderEstimate(driver, false, reply, false);
-	if (estimate.valid)
+	return (estimate.valid) ? HoldODrive3At(driver, estimate.value, reply) : GCodeResult::error;
+}
+
+GCodeResult HangprinterKinematics::HoldODrive3At(DriverId const driver, float const motorTurns, const StringRef& reply) noexcept
+{
+	CanMessageBuffer* buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
+	if (buf == nullptr)
 	{
-		float const desiredPos = estimate.value;
-		CanMessageBuffer* buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
-		if (buf == nullptr)
-		{
-			return GCodeResult::error;
-		}
-		buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_INPUT_POS);
-		buf->dataLength = 8;
-		buf->remote = false;
-		memset(buf->msg.raw32, 0, buf->dataLength); // four last bytes are velocity and torque setpoints. Zero them.
-		memcpy(buf->msg.raw32, &desiredPos, sizeof(desiredPos));
-		CanInterface::SendPlainMessageNoFree(buf);
-
-		// Enable Position Control Mode
-		buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_CONTROLLER_MODES);
-		buf->dataLength = 8;
-		buf->remote = false;
-		buf->msg.raw32[0] = CANSimple::CONTROL_MODE_POSITION_CONTROL;
-		buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
-		CanInterface::SendPlainMessageNoFree(buf);
-
-		CanMessageBuffer::Free(buf);
-		return GCodeResult::ok;
+		return GCodeResult::error;
 	}
-	return GCodeResult::error;
+	buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_INPUT_POS);
+	buf->dataLength = 8;
+	buf->remote = false;
+	memset(buf->msg.raw32, 0, buf->dataLength); // four last bytes are velocity and torque setpoints. Zero them.
+	memcpy(buf->msg.raw32, &motorTurns, sizeof(motorTurns));
+	CanInterface::SendPlainMessageNoFree(buf);
+
+	// Enable Position Control Mode
+	buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_CONTROLLER_MODES);
+	buf->dataLength = 8;
+	buf->remote = false;
+	buf->msg.raw32[0] = CANSimple::CONTROL_MODE_POSITION_CONTROL;
+	buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
+	CanInterface::SendPlainMessageNoFree(buf);
+
+	CanMessageBuffer::Free(buf);
+	return GCodeResult::ok;
 }
 #endif // HANGPRINTER_DUAL_CAN
 

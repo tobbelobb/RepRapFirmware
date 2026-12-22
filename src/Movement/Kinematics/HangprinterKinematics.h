@@ -78,6 +78,14 @@ public:
 																					uint32_t setSpoolGearTeeth[] _ecv_null = nullptr, uint32_t setMotorGearTeeth[] _ecv_null = nullptr,
 																					float setSpoolRadii[] _ecv_null = nullptr) noexcept;
 #endif
+#if HANGPRINTER_DUAL_CAN
+	// G28 without a homing file: find the nozzle with torque mode and encoders. See HangprinterHoming.cpp
+	GCodeResult StartHoming(const StringRef& reply) noexcept;
+	GCodeResult ContinueHoming(float machinePos[3], const StringRef& reply) noexcept;
+	void StopHoming() noexcept;
+	GCodeResult ReferenceEncodersAtOrigin(const StringRef& reply) noexcept;
+#endif
+
 	GCodeResult ComputeODrive3TorqueFromForce(DriverId driver, float force_Newton, float& motorTorque_Nm,
 																					bool& positionMode, const StringRef& reply) const noexcept;
 
@@ -112,6 +120,7 @@ private:
 
 	void Init(bool initializePhysicalState = true) noexcept;
 	void Recalc() noexcept;
+	void UpdateHomeFlex() noexcept;
 	void ForwardTransform(float const distances[HANGPRINTER_MAX_ANCHORS], float machinePos[3]) const noexcept;
 	float MotorStepsToRelativePayout(const int32_t motorPos, size_t axis) const noexcept;
 	void RoutedLengths(const float pos[3], float lengths[]) const noexcept;
@@ -192,6 +201,13 @@ private:
 	float distancesOrigin[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// Stretch present at the origin because of homeTension
 	float homeFlex[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	float homeForce[HANGPRINTER_MAX_ANCHORS] = { 0.0F };	// line forces at the origin when the motors stand at 0: M666 T, or what G28 left there if T is not set
+	bool homeForceFromHoming = false;
+	bool declaringHomedPosition = false;
+	// How much the lines are stretched now, in mm, if it is not what the stretch model says: after M666 has changed the
+	// model, or when G28 has just found the nozzle. The next move replaces it
+	float heldStretch[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	bool heldStretchKnown = false;
 	// 1 / (RMS attachment distance). Zero means no moment equations.
 	float invAttachmentRadius = 0.0F;
 	float printRadiusSquared = 0.0F;
@@ -222,7 +238,7 @@ private:
 	void SyncPhysicsActiveFlags() noexcept;
 	void ApplyParameterChangeToPhysicsStates(size_t oldNumAnchors, bool oldTracked, bool storageLawChanged, bool stepScaleChanged) noexcept;
 	void RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[], bool applyStretch) const noexcept;
-	MovementError PoseToMotorSteps(const float machinePos[], bool applyStretch, int32_t motorPos[], hp_physics_move_transition& transition) const noexcept;
+	MovementError PoseToMotorSteps(const float machinePos[], bool applyStretch, bool declaring, int32_t motorPos[], hp_physics_move_transition& transition) const noexcept;
 	bool ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
 
 	float SpringK(float const springLength) const noexcept;
@@ -301,7 +317,14 @@ private:
 	static ODriveAnswer GetODrive3MotorCurrent(DriverId driver, const StringRef& reply) THROWS(GCodeException);
 	ODriveAnswer GetODrive3EncoderEstimate(DriverId driver, bool makeReference, const StringRef& reply, bool subtractReference) THROWS(GCodeException);
 	static GCodeResult SetODrive3TorqueModeInner(DriverId driver, float torque_Nm, const StringRef& reply) noexcept;
+	static GCodeResult SendODrive3Torque(DriverId driver, float torque_Nm, bool enterTorqueMode, const StringRef& reply) noexcept;
+	static GCodeResult HoldODrive3At(DriverId driver, float motorTurns, const StringRef& reply) noexcept;
 	GCodeResult SetODrive3PosMode(DriverId driver, const StringRef& reply) noexcept;
+
+	struct Homing;
+	Homing *homing = nullptr;									// only allocated while G28 is searching
+	bool ReadHomingEncoders(const StringRef& reply) noexcept;
+	void PrepareForHomedPosition(const float machinePos[3], const float tension[]) noexcept;
 #endif
 };
 

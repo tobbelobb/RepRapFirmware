@@ -26,6 +26,13 @@ enum class GCodeState : uint8_t
 
 	homing1,
 	homing2,
+#if SUPPORT_HANGPRINTER
+	// These 4 must be contiguous
+	hangprinterHoming1,									// searching for the nozzle, one step per visit
+	hangprinterHoming2,									// found it, now lift it off the bed
+	hangprinterHoming3,									// move to the origin
+	hangprinterHoming4,									// arrived
+#endif
 
 	// These next 5 must be contiguous
 	toolChange0,
