@@ -1061,16 +1061,38 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 }
 
 // Convert Cartesian coordinates to motor coordinates, returning true if successful
+// Bits in a move's transition that say whether it leaves the modeled line stretch in or out. A raw motor move sets neither.
+static constexpr uint32_t StretchAppliedFlag = 1u << 16;
+static constexpr uint32_t StretchRemovedFlag = 1u << 17;
+
+static void UpdateStretchApplied(bool& applied, const hp_physics_move_transition& transition) noexcept
+{
+	if (transition.valid && (transition.active_flags & (StretchAppliedFlag | StretchRemovedFlag)) != 0u)
+	{
+		applied = (transition.active_flags & StretchAppliedFlag) != 0u;
+	}
+}
+
 MovementError HangprinterKinematics::CartesianToMotorSteps(const float machinePos[], const float stepsPerMm[],
 													size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[], bool isCoordinated) const noexcept
 {
+	// Moves are planned by PlanMove. This declares where the motors are when the position is set, so it counts the stretch
+	// only if the motors have already reeled it in.
 	hp_physics_move_transition unused;
-	return PlanMove(machinePos, stepsPerMm, numVisibleAxes, numTotalAxes, motorPos, isCoordinated, unused);
+	return PoseToMotorSteps(machinePos, plannedStretchApplied, motorPos, unused);
 }
 
 MovementError HangprinterKinematics::PlanMove(const float machinePos[], const float stepsPerMm[],
 											  size_t numVisibleAxes, size_t numTotalAxes, int32_t motorPos[],
 											  bool isCoordinated, hp_physics_move_transition& transition) const noexcept
+{
+	const MovementError result = PoseToMotorSteps(machinePos, flexEnabled, motorPos, transition);
+	transition.active_flags |= flexEnabled ? StretchAppliedFlag : StretchRemovedFlag;
+	return result;
+}
+
+MovementError HangprinterKinematics::PoseToMotorSteps(const float machinePos[], bool applyStretch, int32_t motorPos[],
+													  hp_physics_move_transition& transition) const noexcept
 {
 	hp_physics_transition_clear(&transition);
 	float corrections[HANGPRINTER_MAX_ANCHORS] = {};
@@ -1078,7 +1100,7 @@ MovementError HangprinterKinematics::PlanMove(const float machinePos[], const fl
 	double omrNow[HANGPRINTER_MAX_ANCHORS] = {};
 	RoutedLengths(machinePos, routedLengths);
 	const bool histTracked = IsSpoolHistoryTracked();
-	if (flexEnabled)
+	if (applyStretch)
 	{
 		PayoutCorrections(machinePos, routedLengths, corrections, nullptr, &plannedState, omrNow);
 	}
@@ -1170,6 +1192,7 @@ void HangprinterKinematics::PlanRawMotorMove(const int32_t motorPos[], const flo
 void HangprinterKinematics::CommitPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept
 {
 	flexChangePending = false;
+	UpdateStretchApplied(plannedStretchApplied, transition);
 	if (ApplyMotorCommit(plannedState, motorPos, transition))
 	{
 		plannedHasMotion = true;
@@ -1178,6 +1201,7 @@ void HangprinterKinematics::CommitPlannedMove(const int32_t motorPos[], const hp
 
 void HangprinterKinematics::CommitExecutedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept
 {
+	UpdateStretchApplied(executedStretchApplied, transition);
 	if (ApplyMotorCommit(executedState, motorPos, transition))
 	{
 		executedHasMotion = true;
@@ -1188,10 +1212,12 @@ void HangprinterKinematics::BeginReplayPlannedState() noexcept
 {
 	plannedState = executedState;
 	plannedHasMotion = executedHasMotion;
+	plannedStretchApplied = executedStretchApplied;
 }
 
 void HangprinterKinematics::ReplayPlannedMove(const int32_t motorPos[], const hp_physics_move_transition& transition, size_t numTotalAxes) noexcept
 {
+	UpdateStretchApplied(plannedStretchApplied, transition);
 	if (ApplyMotorCommit(plannedState, motorPos, transition))
 	{
 		plannedHasMotion = true;
@@ -1214,7 +1240,7 @@ void HangprinterKinematics::ComputeSpanElasticCorrections(const float machinePos
 	}
 }
 
-void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[]) const noexcept
+void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[], bool applyStretch) const noexcept
 {
 	if (!machinePos)
 	{
@@ -1224,7 +1250,7 @@ void HangprinterKinematics::RebaseSinglePhysicsStateToPose(hp_physics_state& st,
 	RoutedLengths(machinePos, routedLengths);
 	const size_t limit = min<size_t>(numAnchors, (size_t)HP_PHYSICS_MAX_AXES);
 	double targetValues[HANGPRINTER_MAX_ANCHORS] = {};
-	const bool useRest = flexEnabled && HasSpanCompliance();
+	const bool useRest = applyStretch && HasSpanCompliance();
 	if (useRest)
 	{
 		float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
@@ -1258,7 +1284,7 @@ void HangprinterKinematics::InitializePhysicalStorageState(const float machinePo
 			float copyPos[MaxAxes] = { machinePos[0], machinePos[1], machinePos[2] };
 			if (IsReachable(copyPos, AxesBitmap::MakeLowestNBits(3)))
 			{
-				RebaseSinglePhysicsStateToPose(plannedState, copyPos);
+				RebaseSinglePhysicsStateToPose(plannedState, copyPos, plannedStretchApplied);
 			}
 		}
 		return;
@@ -1284,12 +1310,13 @@ void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const f
 	{
 		return;
 	}
-	RebaseSinglePhysicsStateToPose(plannedState, machinePos);
+	RebaseSinglePhysicsStateToPose(plannedState, machinePos, plannedStretchApplied);
 	RecordKnownCartesianPos(machinePos);
 	if (!reprap.GetMove().IsSimulating())
 	{
-		RebaseSinglePhysicsStateToPose(executedState, machinePos);
+		RebaseSinglePhysicsStateToPose(executedState, machinePos, executedStretchApplied);
 	}
+	flexChangePending = false;
 }
 
 void HangprinterKinematics::OnSimulationModeChanged(SimulationMode simMode) noexcept
@@ -1298,6 +1325,7 @@ void HangprinterKinematics::OnSimulationModeChanged(SimulationMode simMode) noex
 	{
 		plannedState = executedState;
 		plannedHasMotion = executedHasMotion;
+		plannedStretchApplied = executedStretchApplied;
 	}
 }
 
@@ -1434,7 +1462,7 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
 	ComputeSpanElasticCorrections(machinePos, routedLengths, directionForces, corrections);
 	const hp_physics_state *st = state ? state : &plannedState;
 	const bool historyTracked = IsSpoolHistoryTracked();
-	const bool historyCompensated = IsSpoolHistoryCompensated();
+	const bool historyCompensated = HasSpoolPhysicsConfigured();
 
 	for (size_t i = 0; i < numAnchors; ++i) {
 		float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
@@ -1473,7 +1501,9 @@ float HangprinterKinematics::ResidualsAndDerivatives(
 	float impactMinus[3][HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	constexpr float impactStep = 1e-3F;
 
-	if (flexEnabled) {
+	// Motor positions include the stretch only after a move has applied it. Callers that supply a sheave state ask for
+	// the enabled model instead.
+	if (routes ? flexEnabled : plannedStretchApplied) {
 		PayoutCorrections(pos, baseImpact, routes, state);
 		for (size_t axis = 0; axis < 3; ++axis) {
 			float shifted[3] = { pos[0], pos[1], pos[2] };

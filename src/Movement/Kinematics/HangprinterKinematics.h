@@ -171,6 +171,10 @@ private:
 	mutable bool flexChangePending = false;
 	int32_t motorPosBeforeFlexChange[HANGPRINTER_MAX_ANCHORS] = { 0 };
 	float posBeforeFlexChange[3] = { 0.0F };
+	// Whether the motors have reeled in the modeled line stretch. Only a Cartesian move changes this: M666 F, G28 and G92
+	// leave the lines as they are. While it differs from flexEnabled, the next Cartesian move applies or removes the stretch.
+	bool plannedStretchApplied = false;
+	bool executedStretchApplied = false;
 	// Last Cartesian position that was planned, set by G92 or reconstructed from the motors. A failed forward transform
 	// reports it instead of leaving motor positions in the caller's Cartesian array; the caller treats it as unknown.
 	mutable float lastCartesianPos[3] = { 0.0F };
@@ -217,7 +221,8 @@ private:
 	void SyncSinglePhysicsStateFlags(hp_physics_state& st, size_t oldNumAxes) const noexcept;
 	void SyncPhysicsActiveFlags() noexcept;
 	void ApplyParameterChangeToPhysicsStates(size_t oldNumAnchors, bool oldTracked, bool storageLawChanged, bool stepScaleChanged) noexcept;
-	void RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[]) const noexcept;
+	void RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[], bool applyStretch) const noexcept;
+	MovementError PoseToMotorSteps(const float machinePos[], bool applyStretch, int32_t motorPos[], hp_physics_move_transition& transition) const noexcept;
 	bool ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
 
 	float SpringK(float const springLength) const noexcept;
