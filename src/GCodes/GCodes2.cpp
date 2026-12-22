@@ -7,6 +7,9 @@
  *  This file contains the code to see what G, M or T command we have and start processing it.
  */
 #include "GCodes.h"
+#ifdef RRF_HOST_BUILD
+# include <HostIdle.h>
+#endif
 
 #include "GCodeBuffer/GCodeBuffer.h"
 #include "GCodeException.h"
@@ -766,6 +769,15 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 		}
 #endif
 
+#ifdef RRF_HOST_BUILD
+		// Live capture ends with the HTTP reply. An SD print runs independently
+		// on the file channel, including when started from inside a macro.
+		if (HostIdle::IsServerMode() && (code == 32 || (code == 24 && !reprap.GetMove().IsFeedHoldActive())))
+		{
+			reply.copy("Live SD printing is unsupported. Run a macro with M98 or use compile_gcode.py");
+			return HandleResult(gb, GCodeResult::error, reply, outBuf);
+		}
+#endif
 		GCodeResult result;
 		if (   gb.GetCommandFraction() > 0
 			&& code != 25 && code != 36 && code != 201 && code != 260 && code != 261 && code != 505
