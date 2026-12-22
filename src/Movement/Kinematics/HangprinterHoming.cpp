@@ -230,15 +230,24 @@ void HangprinterKinematics::PrepareForHomedPosition(const float machinePos[3], c
 		StaticForces(origin, homeForce);
 		UpdateHomeFlex();
 	}
-	// Where the line on the spools was wound, and how tight, is not known any longer
-	ResetPhysicsStatesToOrigin(IsSpoolHistoryTracked());
+	if (IsSpoolHistoryTracked())
+	{
+		// Some line was wound anew, and how tight is not known
+		hp_physics_state_set_uncertain(&plannedState, 1);
+		hp_physics_state_set_uncertain(&executedState, 1);
+	}
 
-	float lengths[HANGPRINTER_MAX_ANCHORS];
+	// Like the correction for the flex model's forces, but for the forces that are there
+	float lengths[HANGPRINTER_MAX_ANCHORS], corrections[HANGPRINTER_MAX_ANCHORS], modelForces[HANGPRINTER_MAX_ANCHORS];
 	RoutedLengths(machinePos, lengths);
+	PayoutCorrections(machinePos, corrections, nullptr, &plannedState);
+	StaticForces(machinePos, modelForces);
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		heldStretch[i] = hp_total_span_extension(tension[i], SpringK(lengths[i] * mechanicalAdvantage[i] + guyWireLengths[i]),
-												mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+		const float springK = SpringK(lengths[i] * mechanicalAdvantage[i] + guyWireLengths[i]);
+		heldStretch[i] = homeFlex[i] - corrections[i]
+						+ hp_total_span_extension(tension[i], springK, mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i])
+						- hp_total_span_extension(modelForces[i], springK, mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
 	}
 	heldStretchKnown = true;
 	plannedStretchApplied = executedStretchApplied = true;
