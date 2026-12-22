@@ -204,6 +204,7 @@ private:
 	float homeFlex[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float homeForce[HANGPRINTER_MAX_ANCHORS] = { 0.0F };	// line forces at the origin when the motors stand at 0: M666 T, or what G28 left there if T is not set
 	bool homeForceFromHoming = false;
+	bool tightenedByHoming = false;								// G28 has set the tension, so it is known even while flex is off
 	// How much the lines are stretched now, in mm, if it is not what the stretch model says: after M666 has changed the
 	// model, or when G28 has just found the nozzle. The next move replaces it
 	float heldStretch[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
@@ -317,15 +318,11 @@ private:
 	static ODriveAnswer GetODrive3MotorCurrent(DriverId driver, const StringRef& reply) THROWS(GCodeException);
 	ODriveAnswer GetODrive3EncoderEstimate(DriverId driver, bool makeReference, const StringRef& reply, bool subtractReference) THROWS(GCodeException);
 	static GCodeResult SetODrive3TorqueModeInner(DriverId driver, float torque_Nm, const StringRef& reply) noexcept;
-	static GCodeResult SendODrive3Torque(DriverId driver, float torque_Nm, bool enterTorqueMode, const StringRef& reply, uint32_t timeout) noexcept;
-	static GCodeResult HoldODrive3At(DriverId driver, float motorTurns, const StringRef& reply, uint32_t timeout) noexcept;
 	GCodeResult SetODrive3PosMode(DriverId driver, const StringRef& reply) noexcept;
 
 	struct Homing;
-	Homing *homing = nullptr;									// only allocated while G28 is searching
-	bool ReadAllEncoders(float motorTurns[], const StringRef& reply) const noexcept;
-	bool SetEncoderReference(DriverId driver, float motorTurns) const noexcept;
-	bool HoldHomingMotors(const StringRef& reply) const noexcept;
+	Homing *homing = nullptr;									// only allocated during G28
+	void SetEncoderReferences(const DriverId drivers[], const float motorTurns[]) const noexcept;
 	void PrepareForHomedPosition(const float machinePos[3], const float tension[]) noexcept;
 #endif
 };
