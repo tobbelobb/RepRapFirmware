@@ -141,7 +141,7 @@ MessageType GCodes::GetMessageBoxDevice(GCodeBuffer& gb) const noexcept
 	if (mt == GenericMessage)
 	{
 		// Command source was the file being printed, or a trigger. Send the message to PanelDue if there is one, else to the web server.
-		mt = (AuxGCode()->GetLastStatusReportType() != StatusReportType::none) ? AuxMessage : HttpMessage;
+		mt = (AuxGCode() != nullptr && AuxGCode()->GetLastStatusReportType() != StatusReportType::none) ? AuxMessage : HttpMessage;
 	}
 	return mt;
 }

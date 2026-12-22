@@ -4037,6 +4037,10 @@ GCodeResult GCodes::DoDwell(GCodeBuffer& gb) THROWS(GCodeException)
 	   )
 	{
 		const uint32_t dwellMillis = static_cast<uint32_t>(dwell);
+		if (&gb == HttpGCode() && !gb.IsDoingFile())
+		{
+			HostTiming::liveDwellMillis += dwellMillis;
+		}
 		const uint64_t dwellStepClocks = static_cast<uint64_t>(MillisToStepClocks(dwellMillis));
 		HostTiming::AdvanceStepClocks(dwellStepClocks);
 		HostTiming::ReportSimulationClocks(dwellStepClocks);
