@@ -41,6 +41,7 @@ struct HangprinterKinematics::Homing
 	float payoutSign[HANGPRINTER_MAX_ANCHORS];			// +1 if the drive's encoder counts up when line is paid out
 	float torquePerNewton[HANGPRINTER_MAX_ANCHORS];		// signed so that it winds line in
 	float turns[HANGPRINTER_MAX_ANCHORS];				// where the drives last said the motors are, and where they are told to hold
+	float startTurns[HANGPRINTER_MAX_ANCHORS];			// payout turns at the first tick, where the strain storage tuning counts from
 	uint32_t lastTick;
 	unsigned int torqueRounds = 0;						// how many times the motors were told to pull
 	bool torqueMode = false;							// may any motor be pulling?
@@ -241,6 +242,10 @@ GCodeResult HangprinterKinematics::StartHoming(const StringRef& reply) noexcept
 	}
 	c.reach = 0.125F * nearest;
 	hph_start(&homing->state, &c);
+	if (homing->state.status == HPH_RUNNING)
+	{
+		StartStrainTuning(c.hold_force);
+	}
 	homing->lastTick = millis() - HomingTickMillis;
 	return GCodeResult::ok;
 }
@@ -323,6 +328,25 @@ GCodeResult HangprinterKinematics::ContinueHoming(float machinePos[3], const Str
 		homing->turns[i] = now[i];
 		payoutTurns[i] = now[i] * homing->payoutSign[i];
 	}
+	if (strainTuning)
+	{
+		// Record the rope each drum took in or let out since the last tick, at the pull it was told to keep up meanwhile. The
+		// search then sees rest length: rope wound at a known pull counts at its real length
+		float encMm[HPH_MAX_LINES] = { 0.0F }, restMm[HPH_MAX_LINES] = { 0.0F };
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			if (homing->state.ticks == 0)
+			{
+				homing->startTurns[i] = payoutTurns[i];
+			}
+			encMm[i] = (payoutTurns[i] - homing->startTurns[i]) * homing->config.mm_per_turn[i];
+		}
+		RecordStrainTuning(encMm, homing->state.force, restMm);
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			payoutTurns[i] = homing->startTurns[i] + restMm[i] / homing->config.mm_per_turn[i];
+		}
+	}
 	switch (hph_tick(&homing->state, payoutTurns, passed))
 	{
 	case HPH_RUNNING:
@@ -356,6 +380,7 @@ GCodeResult HangprinterKinematics::ContinueHoming(float machinePos[3], const Str
 // Stop searching. Motors that were pulling hold their position instead.
 void HangprinterKinematics::StopHoming() noexcept
 {
+	EndStrainTuning(false);
 	if (homing != nullptr && !reprap.IsStopped())
 	{
 		MutexLocker lock(homingMutex);
@@ -401,6 +426,21 @@ void HangprinterKinematics::PrepareForHomedPosition(const float machinePos[3], c
 		StaticForces(origin, homeForce);
 		UpdateHomeFlex();
 	}
+	float lengths[HANGPRINTER_MAX_ANCHORS], corrections[HANGPRINTER_MAX_ANCHORS], modelForces[HANGPRINTER_MAX_ANCHORS];
+	RoutedLengths(machinePos, lengths);
+	if (strainTuning)
+	{
+		// The history knows where each motor stands
+		float declared[HANGPRINTER_MAX_ANCHORS];
+		AlignStrainTuning(machinePos, tension, declared);
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			heldStretch[i] = homeFlex[i] - (declared[i] - hp_relative_payout(lengths[i], distancesOrigin[i], 0.0F));
+		}
+		heldStretchKnown = true;
+		plannedStretchApplied = executedStretchApplied = true;
+		return;
+	}
 	if (IsSpoolHistoryTracked())
 	{
 		// Some line was wound anew, and how tight is not known
@@ -409,8 +449,6 @@ void HangprinterKinematics::PrepareForHomedPosition(const float machinePos[3], c
 	}
 
 	// Like the correction for the flex model's forces, but for the forces that are there
-	float lengths[HANGPRINTER_MAX_ANCHORS], corrections[HANGPRINTER_MAX_ANCHORS], modelForces[HANGPRINTER_MAX_ANCHORS];
-	RoutedLengths(machinePos, lengths);
 	PayoutCorrections(machinePos, corrections, nullptr, &plannedState);
 	StaticForces(machinePos, modelForces);
 	for (size_t i = 0; i < numAnchors; ++i)
@@ -430,6 +468,7 @@ GCodeResult HangprinterKinematics::ReferenceEncodersAtOrigin(const StringRef& re
 	MutexLocker lock(homingMutex);
 	if (homing == nullptr || reprap.IsStopped())
 	{
+		EndStrainTuning(false);
 		reply.copy("Homing was interrupted");
 		return GCodeResult::error;
 	}
@@ -437,12 +476,14 @@ GCodeResult HangprinterKinematics::ReferenceEncodersAtOrigin(const StringRef& re
 	const int silent = homing->ReadEncoders(now);
 	if (reprap.IsStopped())
 	{
+		EndStrainTuning(false);
 		reply.copy("Homing was interrupted");
 		return GCodeResult::error;
 	}
 	if (silent < 0)
 	{
 		SetEncoderReferences(homing->drivers, now);
+		EndStrainTuning(true);
 	}
 	else
 	{

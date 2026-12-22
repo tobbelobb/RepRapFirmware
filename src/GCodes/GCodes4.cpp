@@ -11,6 +11,11 @@
 #include <Heating/Heat.h>
 #include <Endstops/ZProbe.h>
 
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+constexpr float HangprinterLiftHeight = 3.0;				// mm, G28 lifts the nozzle off the bed before it goes to the origin
+constexpr float HangprinterTuningSpeed = 600.0;			// mm/s for a strain storage tuning lift, or less if M203 says so
+#endif
+
 #if SUPPORT_CAN_EXPANSION
 # include <CAN/CanMotion.h>
 #endif
@@ -452,13 +457,42 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 				platform.Message(gb.GetResponseMessageType(), "\n");
 				reply.Clear();
 
-				// The nozzle rests on the bed, so lift it first
-				constexpr float LiftHeight = 3.0;
+				// The nozzle rests on the bed, so lift it first. Strain storage tuning lifts it further, so that the lower lines
+				// pay out more and wind in again at a known pull
+				const float tuningLift = kin.StrainTuningLift();
 				SetMoveBufferDefaults(ms);
-				ms.raw.coords[Z_AXIS] = max<float>(foundPos[Z_AXIS], 0.0) + LiftHeight;
-				ms.raw.feedRate = ConvertSpeedFromMmPerSec(100.0);
+				const float bedZ = max<float>(foundPos[Z_AXIS], 0.0);
+				ms.raw.coords[Z_AXIS] = bedZ + HangprinterLiftHeight;
+				bool& tuningMove = hangprinterTuningLift;
+				tuningMove = false;
+				if (tuningLift > HangprinterLiftHeight)
+				{
+					// No higher than M208 allows and the anchors reach
+					float top[MaxAxes];
+					memcpyf(top, ms.raw.coords, MaxAxes);
+					top[Z_AXIS] = min<float>(bedZ + tuningLift, move.AxisMaximum(Z_AXIS));
+					if (top[Z_AXIS] > ms.raw.coords[Z_AXIS] + 1.0F && kin.IsReachable(top, XyzAxes))
+					{
+						ms.raw.coords[Z_AXIS] = top[Z_AXIS];
+						tuningMove = true;
+					}
+					else
+					{
+						platform.Message(WarningMessage, "G28 skipped the strain storage tuning lift: M666.2 H is out of reach\n");
+					}
+				}
 				ms.raw.linearAxesMentioned = true;
-				NewSingleSegmentMoveAvailable(ms);
+				if (tuningMove)
+				{
+					// A long move: segment it, so that the lines keep their tension all the way
+					ms.raw.feedRate = ConvertSpeedFromMmPerSec(HangprinterTuningSpeed);
+					NewSegmentableMoveAvailable(ms);
+				}
+				else
+				{
+					ms.raw.feedRate = ConvertSpeedFromMmPerSec(100.0);
+					NewSingleSegmentMoveAvailable(ms);
+				}
 				gb.AdvanceState();
 			}
 		}
@@ -467,12 +501,23 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 	case GCodeState::hangprinterHoming2:				// lifting the nozzle off the bed
 		if (!ms.segmentsLeft)
 		{
+			// After a strain storage tuning lift, come down quickly to where the usual lift would have been
+			const bool high = hangprinterTuningLift;
+			hangprinterTuningLift = false;
 			SetMoveBufferDefaults(ms);
 			memset((void*)ms.raw.coords, 0, 3 * sizeof(ms.raw.coords[0]));
-			ms.raw.feedRate = ConvertSpeedFromMmPerSec(100.0);
+			ms.raw.coords[Z_AXIS] = (high) ? HangprinterLiftHeight : 0.0F;
+			ms.raw.feedRate = ConvertSpeedFromMmPerSec((high) ? HangprinterTuningSpeed : 100.0);
 			ms.raw.linearAxesMentioned = true;
-			NewSingleSegmentMoveAvailable(ms);
-			gb.AdvanceState();
+			if (high)
+			{
+				NewSegmentableMoveAvailable(ms);
+			}
+			else
+			{
+				NewSingleSegmentMoveAvailable(ms);
+				gb.AdvanceState();
+			}
 		}
 		break;
 

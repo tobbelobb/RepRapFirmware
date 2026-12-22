@@ -714,6 +714,9 @@ private:
 	bool noMovesBeforeHoming;					// Don't allow movement prior to homing the associates axes
 
 	AxesBitmap toBeHomed;						// Bitmap of axes still to be homed
+#if SUPPORT_HANGPRINTER
+	bool hangprinterTuningLift = false;			// G28 is making a strain storage tuning lift (encoder homing over a second CAN bus)
+#endif
 	AxesBitmap axesHomed;						// Bitmap of which axes have been homed
 	AxesBitmap axesVirtuallyHomed;				// same as axesHomed except all bits are set when simulating
 

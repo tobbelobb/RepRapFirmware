@@ -85,6 +85,7 @@ public:
 	void StopHoming() noexcept;
 	void EmergencyStopHoming() noexcept;
 	GCodeResult ReferenceEncodersAtOrigin(const StringRef& reply) noexcept;
+	float StrainTuningLift() const noexcept;					// how high G28 lifts the nozzle after the search, if more than usual
 #endif
 
 	GCodeResult ComputeODrive3TorqueFromForce(DriverId driver, float force_Newton, float& motorTorque_Nm,
@@ -219,6 +220,12 @@ private:
 	uint32_t physicsGeneration = 1u;
 	bool executedHasMotion = false;
 	bool plannedHasMotion = false;
+	// Strain storage tuning (G28 with spool history compensation): the search winds every line at a known pull and records
+	// it. Below the coils it wound, the rope's history is unknown: paying out into it makes the history uncertain again
+	float strainTuningHeight = 0.0F;							// M666.2 H: lift this high after the search, mm. Up to 3 means not at all
+	uint32_t tunedFloorAxes = 0u;								// axes whose rope below the recorded coils is of unknown history
+	bool strainTuning = false;									// this G28 records the winding
+	bool strainTuningPending = false;							// it has handed the history over, but G28 has not ended yet
 
 	bool HasStructuralCompliance() const noexcept;
 	bool HasSpanCompliance() const noexcept;
@@ -241,6 +248,7 @@ private:
 	void RebaseSinglePhysicsStateToPose(hp_physics_state& st, const float machinePos[], bool applyStretch) const noexcept;
 	MovementError PoseToMotorSteps(const float machinePos[], bool applyStretch, bool declaring, int32_t motorPos[], hp_physics_move_transition& transition) const noexcept;
 	bool ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
+	bool PaysBelowTuning(const hp_spool_axis_state& spool, size_t axis, double targetEnc) const noexcept;
 
 	float SpringK(float const springLength) const noexcept;
 	void StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept;
@@ -324,6 +332,10 @@ private:
 	Homing *homing = nullptr;									// only allocated during G28
 	void SetEncoderReferences(const DriverId drivers[], const float motorTurns[]) const noexcept;
 	void PrepareForHomedPosition(const float machinePos[3], const float tension[]) noexcept;
+	void StartStrainTuning(const float holdForce[]) noexcept;
+	void RecordStrainTuning(const float encMm[], const float force[], float restMm[]) noexcept;
+	void AlignStrainTuning(const float machinePos[3], const float tension[], float declaredPayout[]) noexcept;
+	void EndStrainTuning(bool success) noexcept;
 #endif
 };
 
