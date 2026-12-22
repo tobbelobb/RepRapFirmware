@@ -1424,12 +1424,19 @@ void HttpResponder::ProcessRequest() noexcept
 					expected = StrToU32(lenHeader);
 				}
 
+				const uint32_t startTime = millis();
 				for (;;)
 				{
 					const uint8_t *_ecv_array buffer;
 					size_t len;
 					if (!skt->ReadBuffer(buffer, len) || len == 0)
 					{
+						// The body may arrive in a later packet than the headers
+						if (target.strlen() < expected && !target.IsFull() && skt->CanRead() && millis() - startTime < HttpReceiveTimeout)
+						{
+							delay(1);
+							continue;
+						}
 						break;
 					}
 
@@ -1448,8 +1455,9 @@ void HttpResponder::ProcessRequest() noexcept
 					}
 				}
 
+				const bool complete = target.strlen() >= expected;
 				TrimTrailingNewlines(target);
-				return (expected == 0) ? !target.IsEmpty() : target.strlen() >= expected;
+				return complete && !target.IsEmpty();
 			};
 
 			const bool isHttpGcode = StringEqualsIgnoreCase(commandWords[1], KO_START "gcode") ||
