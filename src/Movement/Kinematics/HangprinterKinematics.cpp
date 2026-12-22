@@ -1371,14 +1371,6 @@ void HangprinterKinematics::OnCoordinatesRebased(AxesBitmap rebasedAxes, const f
 		RebaseSinglePhysicsStateToPose(executedState, machinePos, executedStretchApplied);
 	}
 	flexChangePending = false;
-	if (homeForceFromHoming && !declaringHomedPosition)
-	{
-		// The user has declared a position (G92), so the tension that G28 left at the origin no longer counts
-		homeForceFromHoming = false;
-		memcpyf(homeForce, homeTension, HANGPRINTER_MAX_ANCHORS);
-		UpdateHomeFlex();
-	}
-	declaringHomedPosition = false;
 }
 
 void HangprinterKinematics::OnSimulationModeChanged(SimulationMode simMode) noexcept
@@ -2121,42 +2113,47 @@ HangprinterKinematics::ODriveAnswer HangprinterKinematics::GetODrive3MotorCurren
 #endif // HANGPRINTER_DUAL_CAN
 
 #if HANGPRINTER_DUAL_CAN
+// Encoder readings that M569.3 counts from
+static CanAddress referencedDrives[HANGPRINTER_MAX_ANCHORS] = { 0 };
+static float referencePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0 };
+static size_t numReferencedDrives = 0;
+
+// Find where the reference of this drive is kept. Return maxDrives if there is no room for another drive.
+static size_t FindEncoderReference(CanAddress address, size_t maxDrives) noexcept
+{
+	size_t i = 0;
+	while (i < numReferencedDrives && referencedDrives[i] != address)
+	{
+		++i;
+	}
+	if (i == numReferencedDrives)
+	{
+		if (numReferencedDrives >= maxDrives)
+		{
+			return maxDrives;
+		}
+		referencedDrives[i] = address;
+		numReferencedDrives++;
+	}
+	return i;
+}
+
+bool HangprinterKinematics::SetEncoderReference(DriverId driver, float motorTurns) const noexcept
+{
+	const size_t index = FindEncoderReference(driver.boardAddress, numAnchors);
+	if (index < numAnchors)
+	{
+		referencePositions[index] = motorTurns;
+	}
+	return index < numAnchors;
+}
+
 HangprinterKinematics::ODriveAnswer HangprinterKinematics::GetODrive3EncoderEstimate(DriverId const driver, bool const makeReference, const StringRef& reply, bool const subtractReference) THROWS(GCodeException)
 {
 	const uint8_t cmd = CANSimple::MSG_GET_ENCODER_ESTIMATES;
-	static CanAddress seenDrives[HANGPRINTER_MAX_ANCHORS] = { 0 };
-	static float referencePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0 };
-	static size_t numSeenDrives = 0;
-	size_t thisDriveIdx = 0;
-
-	while (thisDriveIdx < numSeenDrives && seenDrives[thisDriveIdx] != driver.boardAddress)
-	{
-		thisDriveIdx++;
-	}
-	bool const newOne = (thisDriveIdx == numSeenDrives);
-	if (newOne)
-	{
-		if (numSeenDrives < numAnchors)
-		{
-			seenDrives[thisDriveIdx] = driver.boardAddress;
-			numSeenDrives++;
-		}
-		else // we don't have space for a new one
-		{
-			reply.printf("Max CAN addresses we can reference is %u. Can't reference board %d.", (unsigned int)numAnchors, driver.boardAddress);
-			numSeenDrives = numAnchors;
-			return {};
-		}
-	}
-
 	CanMessageBuffer * buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
 	if (buf == nullptr)
 	{
-		if (newOne)
-		{
-			seenDrives[thisDriveIdx] = 0;
-			numSeenDrives--;
-		}
 		return {};
 	}
 
@@ -2175,14 +2172,23 @@ HangprinterKinematics::ODriveAnswer HangprinterKinematics::GetODrive3EncoderEsti
 		if (ok)
 		{
 			encoderEstimate = LoadLEF32(buf->msg.raw);
-			if (makeReference)
+			size_t const referenceIndex = FindEncoderReference(driver.boardAddress, numAnchors);
+			if (referenceIndex >= numAnchors)
 			{
-				referencePositions[thisDriveIdx] = encoderEstimate;
+				reply.printf("Max CAN addresses we can reference is %u. Can't reference board %d.", (unsigned int)numAnchors, driver.boardAddress);
+				ok = false;
 			}
-			// Subtract reference value
-			if (subtractReference)
+			else
 			{
-				encoderEstimate = encoderEstimate - referencePositions[thisDriveIdx];
+				if (makeReference)
+				{
+					referencePositions[referenceIndex] = encoderEstimate;
+				}
+				// Subtract reference value
+				if (subtractReference)
+				{
+					encoderEstimate = encoderEstimate - referencePositions[referenceIndex];
+				}
 			}
 		}
 		else
@@ -2191,12 +2197,6 @@ HangprinterKinematics::ODriveAnswer HangprinterKinematics::GetODrive3EncoderEsti
 		}
 	}
 	CanMessageBuffer::Free(buf);
-
-	if (newOne && !ok)
-	{
-		seenDrives[thisDriveIdx] = 0;
-		numSeenDrives--;
-	}
 
 	if (ok)
 	{
@@ -2336,10 +2336,20 @@ GCodeResult HangprinterKinematics::ComputeODrive3TorqueFromForce(DriverId const 
 #if HANGPRINTER_DUAL_CAN
 GCodeResult HangprinterKinematics::SetODrive3TorqueModeInner(DriverId const driver, float const torque_Nm, const StringRef& reply) noexcept
 {
-	return SendODrive3Torque(driver, torque_Nm, true, reply);
+	return SendODrive3Torque(driver, torque_Nm, true, reply, CanInterface::UsualSendTimeout);
 }
 
-GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, float const torque_Nm, bool const enterTorqueMode, const StringRef& reply) noexcept
+// Messages only fail to go out if nothing on the bus acknowledges them
+static GCodeResult ReportODrive3Sent(DriverId const driver, bool const sent, const StringRef& reply) noexcept
+{
+	if (!sent)
+	{
+		reply.catf("Unable to send to ODrive %u. ", (unsigned int)driver.boardAddress);
+	}
+	return (sent) ? GCodeResult::ok : GCodeResult::error;
+}
+
+GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, float const torque_Nm, bool const enterTorqueMode, const StringRef& reply, uint32_t const timeout) noexcept
 {
 	// Get a buffer
 	CanMessageBuffer * buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
@@ -2353,7 +2363,7 @@ GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, floa
 	buf->dataLength = 4;
 	buf->remote = false;
 	memcpy(buf->msg.raw, &torque_Nm, sizeof(torque_Nm));
-	CanInterface::SendPlainMessageNoFree(buf);
+	bool sent = CanInterface::SendPlainMessageNoFree(buf, timeout) == 0;
 
 	if (enterTorqueMode)
 	{
@@ -2363,11 +2373,11 @@ GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, floa
 		buf->remote = false;
 		buf->msg.raw32[0] = CANSimple::CONTROL_MODE_TORQUE_CONTROL;
 		buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
-		CanInterface::SendPlainMessageNoFree(buf);
+		sent = CanInterface::SendPlainMessageNoFree(buf, timeout) == 0 && sent;
 	}
 
 	CanMessageBuffer::Free(buf);
-	return GCodeResult::ok;
+	return ReportODrive3Sent(driver, sent, reply);
 }
 #endif // HANGPRINTER_DUAL_CAN
 
@@ -2375,10 +2385,10 @@ GCodeResult HangprinterKinematics::SendODrive3Torque(DriverId const driver, floa
 GCodeResult HangprinterKinematics::SetODrive3PosMode(DriverId const driver, const StringRef& reply) noexcept
 {
 	HangprinterKinematics::ODriveAnswer const estimate = GetODrive3EncoderEstimate(driver, false, reply, false);
-	return (estimate.valid) ? HoldODrive3At(driver, estimate.value, reply) : GCodeResult::error;
+	return (estimate.valid) ? HoldODrive3At(driver, estimate.value, reply, CanInterface::UsualSendTimeout) : GCodeResult::error;
 }
 
-GCodeResult HangprinterKinematics::HoldODrive3At(DriverId const driver, float const motorTurns, const StringRef& reply) noexcept
+GCodeResult HangprinterKinematics::HoldODrive3At(DriverId const driver, float const motorTurns, const StringRef& reply, uint32_t const timeout) noexcept
 {
 	CanMessageBuffer* buf = CanInterface::ODrive::PrepareSimpleMessage(driver, reply);
 	if (buf == nullptr)
@@ -2390,7 +2400,7 @@ GCodeResult HangprinterKinematics::HoldODrive3At(DriverId const driver, float co
 	buf->remote = false;
 	memset(buf->msg.raw32, 0, buf->dataLength); // four last bytes are velocity and torque setpoints. Zero them.
 	memcpy(buf->msg.raw32, &motorTurns, sizeof(motorTurns));
-	CanInterface::SendPlainMessageNoFree(buf);
+	bool sent = CanInterface::SendPlainMessageNoFree(buf, timeout) == 0;
 
 	// Enable Position Control Mode
 	buf->id = CanInterface::ODrive::ArbitrationId(driver, CANSimple::MSG_SET_CONTROLLER_MODES);
@@ -2398,10 +2408,10 @@ GCodeResult HangprinterKinematics::HoldODrive3At(DriverId const driver, float co
 	buf->remote = false;
 	buf->msg.raw32[0] = CANSimple::CONTROL_MODE_POSITION_CONTROL;
 	buf->msg.raw32[1] = CANSimple::INPUT_MODE_PASSTHROUGH;
-	CanInterface::SendPlainMessageNoFree(buf);
+	sent = CanInterface::SendPlainMessageNoFree(buf, timeout) == 0 && sent;
 
 	CanMessageBuffer::Free(buf);
-	return GCodeResult::ok;
+	return ReportODrive3Sent(driver, sent, reply);
 }
 #endif // HANGPRINTER_DUAL_CAN
 

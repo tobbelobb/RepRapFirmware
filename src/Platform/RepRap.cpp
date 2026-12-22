@@ -3,6 +3,7 @@
 
 #include <Devices.h>
 #include <Movement/Move.h>
+#include <Movement/Kinematics/HangprinterKinematics.h>
 #include <Movement/StepTimer.h>
 #include <FilamentMonitors/FilamentMonitor.h>
 #include <GCodes/GCodes.h>
@@ -1090,6 +1091,12 @@ void RepRap::EmergencyStop() noexcept
 	const Platform::OutputOnExtrudeConfig oldOutputOnExtrude = platform->ReconfigureOutputOnExtrude(Platform::OutputOnExtrudeConfig());	// before move->Exit(), so the Laser task can finish a DueX write it may be blocked in
 	heat->Exit();									// this also turns off all heaters
 	move->Exit();									// this stops the motors stepping
+#if SUPPORT_HANGPRINTER && HANGPRINTER_DUAL_CAN
+	if (move->GetKinematics().GetLegacyType() == KinematicsType::hangprinter)
+	{
+		static_cast<HangprinterKinematics&>(move->GetKinematics()).EmergencyStopHoming();	// before CAN is shut down
+	}
+#endif
 #if SUPPORT_CAN_EXPANSION
 	// A caller with the same or a higher priority than the Laser task, such as the CAN receiver, may have preempted that task between its decision and its write
 	for (size_t i = 0; i < ARRAY_SIZE(oldOutputOnExtrude.ports); i++)

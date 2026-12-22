@@ -485,17 +485,25 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 
 	case GCodeState::hangprinterHoming4:				// at the origin
 		stateMachineResult = static_cast<HangprinterKinematics&>(move.GetKinematics()).ReferenceEncodersAtOrigin(reply);
-		for (size_t axis = 0; axis < numVisibleAxes; ++axis)
+		if (stateMachineResult == GCodeResult::ok)
 		{
-			SetAxisIsHomed(axis);
+			for (size_t axis = 0; axis < numVisibleAxes; ++axis)
+			{
+				SetAxisIsHomed(axis);
+			}
 		}
 		if (IsHomingFile(gb))
 		{
 			gb.SetState(GCodeState::normal);				// carry on with homeall.g, which ends in homing2
 		}
-		else
+		else if (stateMachineResult == GCodeResult::ok)
 		{
 			gb.SetState(GCodeState::homing2);
+		}
+		else
+		{
+			toBeHomed.Clear();
+			gb.SetState(GCodeState::normal);
 		}
 		break;
 #endif

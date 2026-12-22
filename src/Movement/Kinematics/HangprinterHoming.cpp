@@ -23,6 +23,13 @@
 static_assert(HANGPRINTER_MAX_ANCHORS <= HPH_MAX_LINES);
 
 constexpr uint32_t HomingTickMillis = (uint32_t)(HPH_TICK_S * 1000.0F + 0.5F);
+constexpr uint32_t HomingReplyMillis = 10;				// ODrives answer within a millisecond or two
+constexpr uint32_t HomingSendMillis = 5;
+
+// An emergency stop can come from another task, in the middle of anything the main task does here
+static Mutex homingMutex;
+static bool homingMutexCreated = false;
+static volatile bool emergencyStopped = false;
 
 struct HangprinterKinematics::Homing
 {
@@ -46,6 +53,7 @@ static const char *HomingErrorText(uint8_t error) noexcept
 	case HPH_NOT_MOVING:	return "the nozzle did not follow. Check M666 W (mover weight) and I (min force)";
 	case HPH_NO_FIT:		return "the line movements do not match the configured anchors, spool radii or motor directions";
 	case HPH_OBSTRUCTED:	return "the nozzle hit something above the bed near the origin";
+	case HPH_TOO_LATE:		return "the firmware was too busy to watch the motors";
 	default:				return "unknown error";
 	}
 }
@@ -53,6 +61,12 @@ static const char *HomingErrorText(uint8_t error) noexcept
 // Start searching for the nozzle. The motors must stand still.
 GCodeResult HangprinterKinematics::StartHoming(const StringRef& reply) noexcept
 {
+	if (!homingMutexCreated)
+	{
+		homingMutex.Create("Homing");
+		homingMutexCreated = true;
+	}
+	MutexLocker lock(homingMutex);
 	StopHoming();
 	Move& move = reprap.GetMove();
 	if (move.IsSimulating())
@@ -114,18 +128,55 @@ GCodeResult HangprinterKinematics::StartHoming(const StringRef& reply) noexcept
 	return GCodeResult::ok;
 }
 
-// Read every encoder, in motor turns
-bool HangprinterKinematics::ReadHomingEncoders(const StringRef& reply) noexcept
+// Ask all drives at once where their motors are. Fills in what they answer, in motor turns. Returns false if any is silent.
+bool HangprinterKinematics::ReadAllEncoders(float motorTurns[], const StringRef& reply) const noexcept
 {
+	const Move& move = reprap.GetMove();
+	CanMessageBuffer *buf = CanInterface::ODrive::PrepareSimpleMessage(move.GetAxisDriversConfig(0).driverNumbers[0], reply);
+	if (buf == nullptr)
+	{
+		return false;
+	}
+
+	CanId expected[HANGPRINTER_MAX_ANCHORS];
+	uint32_t missing = 0;
+	CanInterface::ODrive::FlushCanReceiveHardware();
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		const ODriveAnswer answer = GetODrive3EncoderEstimate(homing->drivers[i], false, reply, false);
-		if (!answer.valid || !std::isfinite(answer.value))
+		expected[i] = CanInterface::ODrive::ArbitrationId(move.GetAxisDriversConfig(i).driverNumbers[0], CANSimple::MSG_GET_ENCODER_ESTIMATES);
+		buf->id = expected[i];
+		buf->dataLength = 0;
+		buf->remote = true;
+		(void)CanInterface::SendPlainMessageNoFree(buf, HomingSendMillis);
+		missing |= 1u << i;
+	}
+
+	const uint32_t start = millis();
+	while (missing != 0)
+	{
+		const uint32_t waited = millis() - start;
+		if (waited >= HomingReplyMillis || !CanInterface::ReceivePlainMessage(buf, HomingReplyMillis - waited))
 		{
-			reply.printf("no encoder reading from ODrive %u (motor %c)", (unsigned int)homing->drivers[i].boardAddress, ANCHOR_CHARS[i]);
+			break;
+		}
+		for (size_t i = 0; i < numAnchors; ++i)
+		{
+			if (buf->id == expected[i] && !buf->remote && buf->dataLength == 8 && std::isfinite(LoadLEF32(buf->msg.raw)))
+			{
+				motorTurns[i] = LoadLEF32(buf->msg.raw);
+				missing &= ~(1u << i);
+			}
+		}
+	}
+	CanMessageBuffer::Free(buf);
+
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		if ((missing & (1u << i)) != 0)
+		{
+			reply.printf("no encoder reading from ODrive %u (motor %c)", (unsigned int)move.GetAxisDriversConfig(i).driverNumbers[0].boardAddress, ANCHOR_CHARS[i]);
 			return false;
 		}
-		homing->raw[i] = answer.value;
 	}
 	return true;
 }
@@ -134,25 +185,26 @@ bool HangprinterKinematics::ReadHomingEncoders(const StringRef& reply) noexcept
 // still, and the caller must declare machinePos as its position.
 GCodeResult HangprinterKinematics::ContinueHoming(float machinePos[3], const StringRef& reply) noexcept
 {
-	if (homing == nullptr)
+	MutexLocker lock(homingMutex);
+	if (homing == nullptr || emergencyStopped)
 	{
 		reply.copy("Homing was interrupted");
 		return GCodeResult::error;
 	}
 #if RRF_HOST_BUILD
 	HostTiming::AdvanceStepClocks(MillisToStepClocks(HomingTickMillis));
+	const uint32_t passed = 1;
 #else
-	const uint32_t elapsed = millis() - homing->lastTick;
-	if (elapsed < HomingTickMillis)
+	const uint32_t passed = (millis() - homing->lastTick) / HomingTickMillis;
+	if (passed == 0)
 	{
 		return GCodeResult::notFinished;
 	}
-	// Catch up on a late tick, but do not try to make up for a long stall
-	homing->lastTick = (elapsed < 2 * HomingTickMillis) ? homing->lastTick + HomingTickMillis : millis();
+	homing->lastTick += passed * HomingTickMillis;
 #endif
 
 	String<StringLength100> why;
-	if (!ReadHomingEncoders(why.GetRef()))
+	if (!ReadAllEncoders(homing->raw, why.GetRef()) || emergencyStopped)
 	{
 		StopHoming();
 		reply.printf("Homing failed: %s", why.c_str());
@@ -164,21 +216,33 @@ GCodeResult HangprinterKinematics::ContinueHoming(float machinePos[3], const Str
 		turns[i] = homing->raw[i] * homing->payoutSign[i];
 	}
 
-	switch (hph_tick(&homing->state, turns))
+	switch (hph_tick(&homing->state, turns, passed))
 	{
 	case HPH_RUNNING:
-		for (size_t i = 0; i < numAnchors; ++i)
 		{
-			(void)SendODrive3Torque(homing->drivers[i], homing->state.force[i] * homing->torquePerNewton[i], !homing->torqueMode, why.GetRef());
+			const bool enterTorqueMode = !homing->torqueMode;
+			homing->torqueMode = true;
+			for (size_t i = 0; i < numAnchors; ++i)
+			{
+				if (SendODrive3Torque(homing->drivers[i], homing->state.force[i] * homing->torquePerNewton[i], enterTorqueMode,
+										why.GetRef(), HomingSendMillis) != GCodeResult::ok)
+				{
+					StopHoming();
+					reply.printf("Homing failed: %s", why.c_str());
+					return GCodeResult::error;
+				}
+			}
 		}
-		homing->torqueMode = true;
 		return GCodeResult::notFinished;
 
 	case HPH_DONE:
-		// Hold the motors where they were when the position was worked out
-		for (size_t i = 0; i < numAnchors; ++i)
+		// Hold the motors where they were when the position was worked out. A drive that still answers after that has also
+		// seen the messages before
+		if (float after[HANGPRINTER_MAX_ANCHORS]; !HoldHomingMotors(why.GetRef()) || !ReadAllEncoders(after, why.GetRef()))
 		{
-			(void)HoldODrive3At(homing->drivers[i], homing->raw[i], why.GetRef());
+			StopHoming();
+			reply.printf("Homing failed: %s", why.c_str());
+			return GCodeResult::error;
 		}
 		memcpyf(machinePos, homing->state.pos, 3);
 		PrepareForHomedPosition(machinePos, homing->state.tension);
@@ -197,20 +261,46 @@ GCodeResult HangprinterKinematics::ContinueHoming(float machinePos[3], const Str
 	}
 }
 
+// Take the motors out of torque mode. Each one holds the position that its drive last reported.
+bool HangprinterKinematics::HoldHomingMotors(const StringRef& reply) const noexcept
+{
+	bool ok = true;
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		ok = HoldODrive3At(homing->drivers[i], homing->raw[i], reply, HomingSendMillis) == GCodeResult::ok && ok;
+	}
+	return ok;
+}
+
 // Stop searching. Motors that were pulling hold their position instead.
 void HangprinterKinematics::StopHoming() noexcept
 {
-	if (homing != nullptr)
+	if (homing != nullptr && !emergencyStopped)
 	{
+		MutexLocker lock(homingMutex);
 		if (homing->torqueMode)
 		{
 			String<StringLength100> dummy;
-			for (size_t i = 0; i < numAnchors; ++i)
-			{
-				(void)SetODrive3PosMode(homing->drivers[i], dummy.GetRef());
-			}
+			(void)ReadAllEncoders(homing->raw, dummy.GetRef());
+			(void)HoldHomingMotors(dummy.GetRef());
 		}
 		DeleteObject(homing);
+	}
+}
+
+// Like StopHoming, but without waiting for answers, and for good. Any task may call this. The main task may be in the middle
+// of ContinueHoming, so leave the data in place.
+void HangprinterKinematics::EmergencyStopHoming() noexcept
+{
+	if (homing != nullptr)
+	{
+		emergencyStopped = true;
+		MutexLocker lock(homingMutex);
+		if (homing != nullptr && homing->torqueMode)
+		{
+			String<StringLength100> dummy;
+			(void)HoldHomingMotors(dummy.GetRef());
+		}
 	}
 }
 
@@ -251,22 +341,21 @@ void HangprinterKinematics::PrepareForHomedPosition(const float machinePos[3], c
 	}
 	heldStretchKnown = true;
 	plannedStretchApplied = executedStretchApplied = true;
-	declaringHomedPosition = true;
 }
 
 // The nozzle is at the origin: make the present encoder readings the reference for M569.3
 GCodeResult HangprinterKinematics::ReferenceEncodersAtOrigin(const StringRef& reply) noexcept
 {
-	const Move& move = reprap.GetMove();
+	float motorTurns[HANGPRINTER_MAX_ANCHORS];
+	String<StringLength100> why;
+	if (!ReadAllEncoders(motorTurns, why.GetRef()))
+	{
+		reply.printf("Homing failed: %s", why.c_str());
+		return GCodeResult::error;
+	}
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		const DriverId driver = move.GetAxisDriversConfig(i).driverNumbers[0];
-		String<StringLength100> why;
-		if (!GetODrive3EncoderEstimate(driver, true, why.GetRef(), false).valid)
-		{
-			reply.printf("Homed, but ODrive %u gave no encoder reference", (unsigned int)driver.boardAddress);
-			return GCodeResult::warning;
-		}
+		(void)SetEncoderReference(reprap.GetMove().GetAxisDriversConfig(i).driverNumbers[0], motorTurns[i]);
 	}
 	return GCodeResult::ok;
 }
