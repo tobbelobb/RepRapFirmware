@@ -226,10 +226,10 @@ GCodeResult HangprinterKinematics::StartHoming(const StringRef& reply) noexcept
 		// line = 2 r a + a^2 / k2 for a spool whose squared radius shrinks by k2 per mm of payout. See MotorStepsToRelativePayout
 		c.mm_per_turn[i] = 2.0F * Pi * spoolRadii[i] * gearing / (float)mechanicalAdvantage[i];
 		c.mm_per_turn2[i] = 0.25F * k2[i] * fsquare(c.mm_per_turn[i] / spoolRadii[i]);
-		c.stretch0[i] = hp_total_span_extension(1.0F, SpringK(max<float>(guyWireLengths[i], 1.0F)),
-												mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
-		c.stretch1[i] = (hp_total_span_extension(1.0F, SpringK(1000.0F * mechanicalAdvantage[i] + max<float>(guyWireLengths[i], 1.0F)),
-												mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]) - c.stretch0[i]) * 0.001F;
+		hp_span_model span = SpanModel(i);
+		span.guy_mm = max<float>(span.guy_mm, 1.0F);	// Keep the existing homing intercept guard
+		c.stretch0[i] = hp_span_at_distance(&span, 0.0F, 1.0F);
+		c.stretch1[i] = (hp_span_at_distance(&span, 1000.0F, 1.0F) - c.stretch0[i]) * 0.001F;
 		// The motor and spool seen from the line. Only a ballpark figure is needed, to know how briskly to steer.
 		constexpr float RotorInertia_kgm2 = 5.0e-5F;
 		c.rotor_kg[i] = RotorInertia_kgm2 / fsquare(homing->torquePerNewton[i]);
@@ -453,10 +453,10 @@ void HangprinterKinematics::PrepareForHomedPosition(const float machinePos[3], c
 	StaticForces(machinePos, modelForces);
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		const float springK = SpringK(lengths[i] * mechanicalAdvantage[i] + guyWireLengths[i]);
+		const hp_span_model span = SpanModel(i);
 		heldStretch[i] = homeFlex[i] - corrections[i]
-						+ hp_total_span_extension(tension[i], springK, mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i])
-						- hp_total_span_extension(modelForces[i], springK, mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+						+ hp_span_at_distance(&span, lengths[i], tension[i])
+						- hp_span_at_distance(&span, lengths[i], modelForces[i]);
 	}
 	heldStretchKnown = true;
 	plannedStretchApplied = executedStretchApplied = true;
