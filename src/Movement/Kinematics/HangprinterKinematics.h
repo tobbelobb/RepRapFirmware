@@ -128,7 +128,7 @@ private:
 	void RoutedLengths(const float pos[3], float lengths[]) const noexcept;
 	float RelativePayoutToMotorSteps(float payout, size_t i) const noexcept;
 	float LineLength(const float pos[3], size_t i, float exit[3]) const noexcept;
-	float LineTurn(const float pos[3], size_t i, const float exit[3], float normal[3]) const noexcept;
+
 	void LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept;
 
 	void PrintParameters(const StringRef& reply) const noexcept;			// Print all the parameters for debugging
@@ -292,33 +292,6 @@ private:
 	void PayoutCorrections(float const machinePos[3],
 	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr,
 	                   const hp_physics_state *state = nullptr, double *outOmr = nullptr) const noexcept;
-
-
-	struct SolverResult {
-		float pos[3] = { 0.0F };
-		bool converged{false};
-		size_t iterations{0};
-		float cost{std::numeric_limits<float>::infinity()};
-	};
-
-	void AccumulateJtJandGrad(float const J[HANGPRINTER_MAX_ANCHORS][3],
-	                          float const residuals[HANGPRINTER_MAX_ANCHORS],
-	                          float JTJ[3][3], float grad[3]) const noexcept;
-
-	float ResidualsAndDerivatives(const float linePositions[HANGPRINTER_MAX_ANCHORS],
-	                              float const pos[3],
-	                              float residuals[HANGPRINTER_MAX_ANCHORS],
-	                              float jacobian[HANGPRINTER_MAX_ANCHORS][3],
-	                              float (*hessians)[3][3] = nullptr, const hp_sheave_route *routes = nullptr,
-	                              const hp_physics_state *state = nullptr) const noexcept;
-
-	SolverResult SolveHybrid(const float linePositions[HANGPRINTER_MAX_ANCHORS],
-	                         float initial[3],
-	                         float eta,
-	                         float tol,
-	                         size_t halleyIters,
-	                         size_t maxIters, const hp_sheave_route *routes = nullptr,
-	                         const hp_physics_state *state = nullptr) const noexcept;
 
 #if HANGPRINTER_DUAL_CAN
 	// Some CAN helpers
