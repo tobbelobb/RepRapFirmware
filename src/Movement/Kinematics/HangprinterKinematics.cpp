@@ -85,6 +85,16 @@ constexpr ObjectModelArrayTableEntry HangprinterKinematics::objectModelArrayTabl
 			const float val = (idx < HANGPRINTER_MAX_ANCHORS) ? hk->structuralCompliance[idx] : 0.0F;
 			return ExpressionValue(val, 6);
 		}
+	},
+	// 5. Extra free rope on the mover per parallel path, in mm
+	{
+		nullptr,
+		[] (const ObjectModel *self, const ObjectExplorationContext&) noexcept -> size_t { return ((const HangprinterKinematics *)self)->numAnchors; },
+		[] (const ObjectModel *self, ObjectExplorationContext& context) noexcept -> ExpressionValue {
+			const auto *hk = (const HangprinterKinematics *)self;
+			const size_t idx = context.GetLastIndex();
+			return ExpressionValue(idx < HANGPRINTER_MAX_ANCHORS ? hk->effectorReevingLengths[idx] : 0.0F, 3);
+		}
 	}
 };
 
@@ -97,6 +107,7 @@ constexpr ObjectModelTableEntry HangprinterKinematics::objectModelTable[] =
 	// Within each group, these entries must be in alphabetical order
 	// 0. kinematics members
 	{ "anchors",			OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 1), ObjectModelEntryFlags::none },
+	{ "effectorReevingLengths", OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 5), ObjectModelEntryFlags::none },
 	{ "printRadius",		OBJECT_MODEL_FUNC(self->printRadius, 1), 					ObjectModelEntryFlags::none },
 	{ "spoolCoils",			OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 2), ObjectModelEntryFlags::live },
 	{ "spoolCorrection",	OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 3), ObjectModelEntryFlags::live },
@@ -104,7 +115,7 @@ constexpr ObjectModelTableEntry HangprinterKinematics::objectModelTable[] =
 	{ "structuralCompliance", OBJECT_MODEL_FUNC_ARRAY(NumArrayTableEntriesInParents + 4), ObjectModelEntryFlags::none },
 };
 
-constexpr uint8_t HangprinterKinematics::objectModelTableDescriptor[] = { 1, 6 };
+constexpr uint8_t HangprinterKinematics::objectModelTableDescriptor[] = { 1, 7 };
 
 DEFINE_GET_OBJECT_MODEL_TABLE_WITH_PARENT(HangprinterKinematics, RoundBedKinematics)
 
@@ -193,6 +204,7 @@ void HangprinterKinematics::Init(bool initializePhysicalState) noexcept
 		homeTension[i] = 0.0F;
 		initialStorageTension[i] = 0.0F;
 		structuralCompliance[i] = 0.0F;
+		effectorReevingLengths[i] = 0.0F;
 	}
 	strainTuningHeight = 0.0F;
 	ARRAY_INIT(torqueConstants, DefaultTorqueConstants);
@@ -569,8 +581,8 @@ void HangprinterKinematics::UpdateHomeFlex() noexcept
 {
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		homeFlex[i] = hp_total_span_extension(homeForce[i], SpringK(distancesOrigin[i] * mechanicalAdvantage[i] + guyWireLengths[i]),
-			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+		const hp_span_model span = SpanModel(i);
+		homeFlex[i] = hp_span_at_distance(&span, distancesOrigin[i], homeForce[i]);
 	}
 }
 
@@ -710,9 +722,12 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 			const bool oldTracked = IsSpoolHistoryTracked();
 			float newStructuralCompliance[HANGPRINTER_MAX_ANCHORS];
 			memcpyf(newStructuralCompliance, structuralCompliance, nA);
-			bool complianceSeen = false;
-			gb.TryGetFloatArray('C', numAnchors, newStructuralCompliance, complianceSeen);
-			if (complianceSeen)
+			float newLengths[HANGPRINTER_MAX_ANCHORS];
+			memcpyf(newLengths, effectorReevingLengths, nA);
+			bool spanSeen = false;
+			gb.TryGetFloatArray('C', nA, newStructuralCompliance, spanSeen);
+			gb.TryGetFloatArray('L', nA, newLengths, spanSeen);
+			if (spanSeen)
 			{
 				for (size_t i = 0; i < numAnchors; ++i)
 				{
@@ -722,14 +737,21 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 						error = true;
 						return false;
 					}
+					if (!std::isfinite(newLengths[i]) || newLengths[i] < 0.0F)
+					{
+						reply.copy("Effector reeving length L must be finite and >= 0");
+						error = true;
+						return false;
+					}
 				}
-				const bool complianceChanged = !ArraysEqual(structuralCompliance, newStructuralCompliance, nA);
+				const bool spanChanged = !ArraysEqual(structuralCompliance, newStructuralCompliance, nA)
+										|| !ArraysEqual(effectorReevingLengths, newLengths, nA);
 				memcpyf(structuralCompliance, newStructuralCompliance, nA);
-				if (complianceChanged)
+				memcpyf(effectorReevingLengths, newLengths, nA);
+				if (spanChanged)
 				{
 					Recalc();
-					// L3 structural compliance acts in series with the span and never enters S4 drum storage;
-					// preserve wound coils and uncertainty (storageLawChanged = false).
+					// Neither setting changes the drum storage law. Preserve coils and uncertainty.
 					ApplyParameterChangeToPhysicsStates(nA, oldTracked, false, false);
 				}
 				flexChangePending = false;
@@ -741,6 +763,11 @@ bool HangprinterKinematics::Configure(unsigned int mCode, GCodeBuffer& gb, const
 				for (size_t i = 1; i < numAnchors; ++i)
 				{
 					reply.catf(":%.6f", (double)structuralCompliance[i]);
+				}
+				reply.catf(" L%.3f", (double)effectorReevingLengths[0]);
+				for (size_t i = 1; i < numAnchors; ++i)
+				{
+					reply.catf(":%.3f", (double)effectorReevingLengths[i]);
 				}
 			}
 			return requiresRehome;
@@ -1223,10 +1250,9 @@ MovementError HangprinterKinematics::PoseToMotorSteps(const float machinePos[], 
 		StaticForces(machinePos, directionForces);
 		for (size_t i = 0; i < numAnchors; ++i)
 		{
-			const float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
-			omrNow[i] = hp_spool_one_minus_rho_strand((double)tension, (double)spoolRadii[i],
-													  (double)spoolFlattening, strainedSpoolStorage ? 1 : 0,
-													  (double)springKPerUnitLength);
+			const hp_span_model span = SpanModel(i);
+			const hp_winding_model winding = WindingModel(i);
+			omrNow[i] = hp_winding_omr(&span, &winding, hp_strand_at_drum(&span, directionForces[i], nullptr));
 		}
 	}
 	MovementError result = MovementError::ok;
@@ -1349,11 +1375,8 @@ void HangprinterKinematics::ComputeSpanElasticCorrections(const float machinePos
 	StaticForces(machinePos, directionForces);
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		// Convert per-line stretch (L1) plus series structural compliance (L3) to effector distance;
-		// steps/mm already includes MA. Structural compliance never enters S4 spool storage (omrNow).
-		const float springLength = routedLengths[i] * mechanicalAdvantage[i] + guyWireLengths[i];
-		elasticCorrections[i] = homeFlex[i] - hp_total_span_extension(directionForces[i], SpringK(springLength),
-			mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+		const hp_span_model span = SpanModel(i);
+		elasticCorrections[i] = homeFlex[i] - hp_span_at_distance(&span, routedLengths[i], directionForces[i]);
 	}
 }
 
@@ -1584,31 +1607,18 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
                                           float corrections[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes,
                                           const hp_physics_state *state, double *outOmr) const noexcept {
 	float directionForces[HANGPRINTER_MAX_ANCHORS] = { 0.0F }; // desired force in each direction
-	ComputeSpanElasticCorrections(machinePos, routedLengths, directionForces, corrections);
+	StaticForces(machinePos, directionForces);
 	const hp_physics_state *st = state ? state : &plannedState;
-	const bool historyTracked = IsSpoolHistoryTracked();
-	const bool historyCompensated = HasSpoolPhysicsConfigured();
-
 	for (size_t i = 0; i < numAnchors; ++i) {
-		float tension = directionForces[i] / (float)(mechanicalAdvantage[i] * linesPerAxis[i]);
-        if (routes && routes[i].count) {
-            const auto &r = routes[i];
-            const float proximal = hp_proximal_tension(directionForces[i] / linesPerAxis[i],
-                r.carrying_before, r.contacts, r.count);
-            corrections[i] -= (proximal - tension) * guyWireLengths[i] / (springKPerUnitLength * mechanicalAdvantage[i]);
-            tension = proximal;
-        }
-		const double omrNow = historyTracked
-			? hp_spool_one_minus_rho_strand((double)tension, (double)spoolRadii[i], (double)spoolFlattening,
-											strainedSpoolStorage ? 1 : 0, (double)springKPerUnitLength)
-			: 0.0;
+		const hp_span_model span = SpanModel(i);
+		const hp_winding_model winding = WindingModel(i);
+		hp_axis_prediction prediction;
+		const bool valid = hp_predict_axis(&span, &winding, routedLengths[i], directionForces[i],
+			distancesOrigin[i], homeFlex[i], routes ? &routes[i] : nullptr,
+			winding.tracked ? &st->spool[i] : nullptr, &prediction);
+		corrections[i] = valid ? prediction.correction_mm : NAN;
 		if (outOmr != nullptr) {
-			outOmr[i] = omrNow;
-		}
-		if (historyCompensated) {
-			const double restPayout = (double)hp_relative_payout(routedLengths[i], distancesOrigin[i], corrections[i]);
-			const double encTarget = hp_spool_preview_enc(&st->spool[i], restPayout, omrNow);
-			corrections[i] += (float)(encTarget - restPayout);
+			outOmr[i] = prediction.winding_omr;
 		}
 	}
 }
@@ -2121,7 +2131,8 @@ bool HangprinterKinematics::WriteCalibrationParameters(FileStore *f) const noexc
 		&& writeFloats("M666", 'E', attachments[0], 3 * numAnchors, "%.3f")
 		&& writeFloats("M666", 'T', homeTension, numAnchors, "%.2f")
 		&& writeFloats("M666", 'Z', initialStorageTension, numAnchors, "%.2f")
-		&& writeFloats("M666.1", 'C', structuralCompliance, numAnchors, "%.6f");
+		&& writeFloats("M666.1", 'C', structuralCompliance, numAnchors, "%.6f")
+		&& writeFloats("M666.1", 'L', effectorReevingLengths, numAnchors, "%.3f");
 	if (!ok) return false;
 	line.printf("M666.2 H%.1f", (double)strainTuningHeight);
 	if (!write()) return false;
@@ -2343,8 +2354,8 @@ void HangprinterKinematics::AlignStrainTuning(const float machinePos[3], const f
 	ComputeInitialStorageOmr(omr0);
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
-		const float springK = SpringK(lengths[i] * mechanicalAdvantage[i] + guyWireLengths[i]);
-		const float stretch = hp_total_span_extension(tension[i], springK, mechanicalAdvantage[i], linesPerAxis[i], structuralCompliance[i]);
+		const hp_span_model span = SpanModel(i);
+		const float stretch = hp_span_at_distance(&span, lengths[i], tension[i]);
 		rest[i] = (double)hp_relative_payout(lengths[i], distancesOrigin[i], homeFlex[i] - stretch);
 		// Below the coils that homing wound, the rope is what it was
 		executedState.spool[i].omr_init = omr0[i];
@@ -2621,10 +2632,17 @@ GCodeResult HangprinterKinematics::SetODrive3TorqueMode(DriverId const driver, f
 #endif // HANGPRINTER_DUAL_CAN
 
 
-float HangprinterKinematics::SpringK(float const springLength) const noexcept {
-	return springKPerUnitLength / springLength;
+hp_span_model HangprinterKinematics::SpanModel(size_t axis) const noexcept
+{
+	return { (float)mechanicalAdvantage[axis], (float)linesPerAxis[axis],
+			 guyWireLengths[axis], effectorReevingLengths[axis], springKPerUnitLength,
+			 structuralCompliance[axis], 0.0F };
 }
 
+hp_winding_model HangprinterKinematics::WindingModel(size_t axis) const noexcept
+{
+	return { spoolRadii[axis], spoolFlattening, strainedSpoolStorage, IsSpoolHistoryTracked() };
+}
 
 void HangprinterKinematics::StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept {
 	StaticForcesConfig cfg;

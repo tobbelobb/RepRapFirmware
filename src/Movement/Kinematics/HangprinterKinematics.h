@@ -11,7 +11,7 @@
 #include "RoundBedKinematics.h"
 
 #if SUPPORT_HANGPRINTER
-#include "sheave_route.h"
+#include "axis_prediction.h"
 
 #define HANGPRINTER_DUAL_CAN		(NUM_CAN_PORTS > 1)
 
@@ -161,6 +161,8 @@ private:
 	float minForce_Newton[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float maxForce_Newton[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	float guyWireLengths[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
+	// Extra free rope per path on the mover, in mm at carrying-leg tension (M666.1 L).
+	float effectorReevingLengths[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// Rope on a drum of radius R sinks by spoolFlattening * T / R under tension T (mm²/N),
 	// and strained storage keeps wound rope at its winding strain T / springKPerUnitLength.
 	float spoolFlattening = 0.0F;
@@ -250,7 +252,8 @@ private:
 	bool ApplyMotorCommit(hp_physics_state& state, const int32_t motorPos[], const hp_physics_move_transition& transition) const noexcept;
 	bool PaysBelowTuning(const hp_spool_axis_state& spool, size_t axis, double targetEnc) const noexcept;
 
-	float SpringK(float const springLength) const noexcept;
+	hp_span_model SpanModel(size_t axis) const noexcept;
+	hp_winding_model WindingModel(size_t axis) const noexcept;
 	void StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept;
 	struct StaticForcesConfig {
 		bool ignoreGravity = false;
