@@ -223,9 +223,9 @@ GCodeResult HangprinterKinematics::StartHoming(const StringRef& reply) noexcept
 
 		memcpyf(c.anchor[i], anchors[i], 3);
 		c.origin_length[i] = distancesOrigin[i];
-		// line = 2 r a + a^2 / k2 for a spool whose squared radius shrinks by k2 per mm of payout. See MotorStepsToRelativePayout
+		// Expand the same squared-radius law about the origin in motor turns.
 		c.mm_per_turn[i] = 2.0F * Pi * spoolRadii[i] * gearing / (float)mechanicalAdvantage[i];
-		c.mm_per_turn2[i] = 0.25F * k2[i] * fsquare(c.mm_per_turn[i] / spoolRadii[i]);
+		c.mm_per_turn2[i] = 0.25F * drums[i].k2 * fsquare(c.mm_per_turn[i] / spoolRadii[i]);
 		hp_span_model span = SpanModel(i);
 		span.guy_mm = max<float>(span.guy_mm, 1.0F);	// Keep the existing homing intercept guard
 		c.stretch0[i] = hp_span_at_distance(&span, 0.0F, 1.0F);

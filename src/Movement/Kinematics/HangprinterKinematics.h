@@ -12,6 +12,9 @@
 
 #if SUPPORT_HANGPRINTER
 #include "axis_prediction.h"
+#define HP_DRUM_SQRT fastSqrtf
+#include "drum_transform.h"
+#undef HP_DRUM_SQRT
 
 #define HANGPRINTER_DUAL_CAN		(NUM_CAN_PORTS > 1)
 
@@ -197,11 +200,7 @@ private:
 	bool ignorePretension = false;
 
 	// Derived parameters
-	float k0[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	float spoolRadiiSq[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	float k2[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	float stepsPerMmAtOrigin[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	bool useConstantSpoolModel[HANGPRINTER_MAX_ANCHORS] = { false };
+	hp_drum drums[HANGPRINTER_MAX_ANCHORS] = {};
 	float distancesOrigin[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
 	// Stretch present at the origin because of homeTension
 	float homeFlex[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
