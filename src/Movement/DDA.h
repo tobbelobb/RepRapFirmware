@@ -142,7 +142,8 @@ public:
 
 	const int32_t *_ecv_array DriveCoordinates() const noexcept { return endPoint; }				// Get endpoints of a move in machine coordinates
 	void SetDriveCoordinate(size_t drive, int32_t ep) noexcept;										// Force an end point
-	const hp_physics_move_transition& GetPhysicsTransition() const noexcept { return physicsTransition; }
+	void SetPhysicsTransition(hp_physics_move_transition *_ecv_null slot) noexcept { physicsTransition = slot; }
+	const hp_physics_move_transition *_ecv_null GetPhysicsTransition() const noexcept { return physicsTransition; }
 	void SetFeedRate(float rate) noexcept { requestedSpeed = rate; }
 	bool GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept;					// Calculate the machine axis coordinates (after bed and skew correction) at the end of this move, returning false if the position is unknown
 
@@ -343,7 +344,7 @@ private:
 	float proportionDone;							// what proportion of the extrusion in the G1 or G0 move of which this is a part has been done after this segment is complete
 	float initialUserC0, initialUserC1;				// if this is a segment of an arc move, the user X and Y coordinates at the start
 	uint32_t clocksNeeded;
-	hp_physics_move_transition physicsTransition;
+	hp_physics_move_transition *_ecv_null physicsTransition = nullptr;	// owned by the ring when history is enabled
 
 #if SUPPORT_ASYNC_MOVES
 	LogicalDrivesBitmap ownedDrives;				// logical drives we are allowed to move

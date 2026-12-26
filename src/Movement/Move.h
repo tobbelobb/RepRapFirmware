@@ -546,6 +546,16 @@ public:
 	static void WakeLaserTask() noexcept;													// wake up the laser task, called at the start of a new move
 
 	void WakeMoveTask() noexcept;
+	// Move task stack size
+	// 250 is not enough when Move and DDA debug are enabled
+	// deckingman's system (MB6HC with CAN expansion) needs at least 365 in 3.3beta3
+#if SUPPORT_HANGPRINTER
+	// Hangprinter can reconstruct a pose and solve tensions inside a single
+	// raw move. Keep room for the nested frames on both MCU families.
+	static constexpr unsigned int MoveTaskStackWords = 832;
+#else
+	static constexpr unsigned int MoveTaskStackWords = 450;
+#endif
 	static const TaskBase *_ecv_from GetMoveTaskHandle() noexcept { return &moveTask; }
 
 	static void TimerCallback(CallbackParameter p) noexcept;
@@ -665,10 +675,6 @@ private:
 	static bool WriteAxisLimits(FileStore *f, AxesBitmap axesProbed, const float limits[MaxAxes], int sParam) noexcept;
 #endif
 
-	// Move task stack size
-	// 250 is not enough when Move and DDA debug are enabled
-	// deckingman's system (MB6HC with CAN expansion) needs at least 365 in 3.3beta3
-	static constexpr unsigned int MoveTaskStackWords = 450;
 	static Task<MoveTaskStackWords> moveTask;
 
 	static constexpr size_t LaserTaskStackWords = 300;				// stack size in dwords for the laser and IOBits task (increased to support scanning Z probes)

@@ -1145,6 +1145,24 @@ bool Move::SetKinematics(const char *_ecv_array _ecv_null name, int legacyType) 
 	{
 		return false;
 	}
+	// M665/M669 hold all movement systems at standstill. Enable the slots
+	// before publishing the new kinematics. No allocation occurs while moving.
+	if (nk->HasHistoryPhysicsState() != kinematics->HasHistoryPhysicsState())
+	{
+		for (DDARing& ring : rings)
+		{
+			if (!ring.SetHistoryEnabled(nk->HasHistoryPhysicsState()))
+			{
+				// Only enabling history can fail. The old kinematics is stateless.
+				for (DDARing& previous : rings)
+				{
+					(void)previous.SetHistoryEnabled(false);
+				}
+				delete nk;
+				return false;
+			}
+		}
+	}
 	delete kinematics;
 	kinematics = _ecv_not_null(nk);
 	reprap.MoveUpdated();
