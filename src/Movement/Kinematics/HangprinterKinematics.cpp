@@ -10,11 +10,7 @@
 
 #if SUPPORT_HANGPRINTER
 
-#define HP_EQ_MAX_AXES HANGPRINTER_MAX_ANCHORS
-#include "equilibrium.h"
-#define HP_FORWARD_MAX_AXES HANGPRINTER_MAX_ANCHORS
-#include "forward_solver.h"
-
+#include <new>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -126,7 +122,7 @@ Kinematics::KinematicsTypeDescriptor hangprinterKinematicsDescriptor(Hangprinter
 {
 	if (MatchesLegacyType(name, legacyNumber, KinematicsType::hangprinter))
 	{
-		return new HangprinterKinematics();
+		return new (std::nothrow) HangprinterKinematics();
 	}
 	return nullptr;
 }
@@ -1608,13 +1604,41 @@ bool HangprinterKinematics::TryMotorStepsToCartesian(const int32_t motorPos[], c
 	return false;
 }
 
+// Keep the fallback in its own frame. Otherwise GCC can reserve local
+// scratch even on the branch that uses the Move task's dedicated storage.
+template<class Workspace, class Evaluate>
+[[gnu::noinline]] static auto WithLocalWorkspace(const Evaluate& evaluate) noexcept
+{
+	Workspace work;
+	return evaluate(work);
+}
+
+template<class Workspace, class Evaluate>
+static auto WithSolverWorkspace(Workspace& moveWork, const Evaluate& evaluate) noexcept
+{
+	if (TaskBase::GetCallerTaskHandle() == Move::GetMoveTaskHandle())
+	{
+		return evaluate(moveWork);
+	}
+	return WithLocalWorkspace<Workspace>(evaluate);
+}
+
 bool HangprinterKinematics::ReconstructAtPhysicsState(const int32_t motorPos[], const hp_physics_state& state,
                                                       float machinePos[], const hp_sheave_route *routes,
                                                       size_t routeCount) const noexcept {
     if (!motorPos || !machinePos || !ValidPhysicsState(state)) return false;
     if ((routes || routeCount) && !ValidSheaveState(routes, routeCount)) return false;
-	hp_line_geometry lines[HANGPRINTER_MAX_ANCHORS];
-	float payout[HANGPRINTER_MAX_ANCHORS];
+	return WithSolverWorkspace(moveForwardWork, [&](ForwardWork& work) noexcept
+	{
+		return SolveForward(motorPos, state, machinePos, routes, work);
+	});
+}
+
+bool HangprinterKinematics::SolveForward(const int32_t motorPos[], const hp_physics_state& state, float machinePos[],
+										  const hp_sheave_route *routes, ForwardWork& work) const noexcept
+{
+	auto& lines = work.lines;
+	auto& payout = work.payout;
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
 		lines[i] = { anchors[i], swivelAxes[i], pulleyRadii[i] };
@@ -1640,8 +1664,7 @@ bool HangprinterKinematics::ReconstructAtPhysicsState(const int32_t motorPos[], 
 		payout, applyStretch ? corrections : nullptr, &snapshot };
 	const hp_forward_options options = { 1e-3F, 1e-3F, 3, 30, 0.0F };
 	const float guess[3] = { 0.0F };
-	hp_forward_workspace work;
-	const hp_forward_result res = hp_forward_solve(&problem, guess, &options, &work);
+	const hp_forward_result res = hp_forward_solve(&problem, guess, &options, &work.solver);
 	if (res.status != HP_FORWARD_CONVERGED || res.cost > 10.0F)
 	{
 		return false;
@@ -2348,28 +2371,6 @@ hp_winding_model HangprinterKinematics::WindingModel(size_t axis) const noexcept
 	return { spoolRadii[axis], spoolFlattening, strainedSpoolStorage, IsSpoolHistoryTracked() };
 }
 
-void HangprinterKinematics::StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept {
-	StaticForcesConfig cfg;
-	cfg.ignoreGravity = ignoreGravity;
-	cfg.ignorePretension = ignorePretension;
-	cfg.massKg = moverWeight_kg;
-	cfg.lambda = 0.001f;
-	cfg.tol = 1e-3f;
-	cfg.stepDamp = 0.75f;
-	cfg.maxItersTarget = 100;
-	cfg.Tmax = const_cast<float *>(maxForce_Newton);
-	cfg.Tmin = const_cast<float *>(minForce_Newton);
-
-	StaticForcesResult result;
-	result.tensions = F;
-
-	if (flexAlgorithm == FlexAlgorithm::Tikhonov) {
-		StaticForcesTikhonov(machinePos, cfg, result);
-	} else {
-		StaticForcesQp(machinePos, cfg, result);
-	}
-}
-
 static inline void unit_or_zero(const float v[3], float ret[3]) {
 	const float n = norm(v);
 	if (n > 0.0F) {
@@ -2410,101 +2411,39 @@ static inline void build_wrench_matrix(const float mover[3], const float anchors
 	}
 }
 
-static inline void applyA(const float* A, int N, const float* T, float res[3])
+void HangprinterKinematics::StaticForces(const float mover[3], float tensions[HANGPRINTER_MAX_ANCHORS]) const noexcept
 {
-	float fx = 0.0F;
-	float fy = 0.0F;
-	float fz = 0.0F;
-	for (int j = 0; j < N; ++j){
-		fx += A[0*N + j]*T[j];
-		fy += A[1*N + j]*T[j];
-		fz += A[2*N + j]*T[j];
-	}
-	res[0] = fx;
-	res[1] = fy;
-	res[2] = fz;
+	WithSolverWorkspace(moveForceWork, [&](ForceWork& work) noexcept
+	{
+		SolveForces(mover, tensions, work);
+	});
 }
 
-void HangprinterKinematics::StaticForcesTikhonov(
-	const float mover[3],
-	const StaticForcesConfig &cfg,
-	StaticForcesResult &out) const noexcept
+void HangprinterKinematics::SolveForces(const float mover[3], float tensions[], ForceWork& work) const noexcept
 {
-	float *T = out.tensions;
 	const bool hasAttachments = invAttachmentRadius > 0.0F;
-	const int M = hasAttachments ? 6 : 3;
-	const float lambda = hasAttachments ? cfg.lambdaMoments : cfg.lambda;
-	float A[HANGPRINTER_MAX_ROWS * HANGPRINTER_MAX_ANCHORS] = {0.0f};
-	float exits[HANGPRINTER_MAX_ANCHORS][3];
-	LineExits(mover, exits);
-	if (hasAttachments) {
-		build_wrench_matrix(mover, exits, attachments, invAttachmentRadius, numAnchors, A);
-	} else {
-		build_direction_matrix(mover, exits, numAnchors, A);
+	LineExits(mover, work.exits);
+	if (hasAttachments)
+	{
+		build_wrench_matrix(mover, work.exits, attachments, invAttachmentRadius, numAnchors, work.matrix);
+	}
+	else
+	{
+		build_direction_matrix(mover, work.exits, numAnchors, work.matrix);
 	}
 
-	// Requested force, followed by the requested moment (always zero)
-	float wrench[HANGPRINTER_MAX_ROWS] = { 0.0F };
-
-	if (!cfg.ignoreGravity) {
-		wrench[2] = cfg.massKg * cfg.g;
-	}
-	std::copy_n(wrench, 3, out.requestedForce);
-	const hp_force_problem problem = { M, static_cast<int>(numAnchors), A, wrench, lambda, cfg.tol, cfg.maxItersTarget };
-	const hp_force_limits limits = { cfg.Tmin, cfg.Tmax, cfg.ignorePretension };
-	hp_soft_workspace work;
-	if (hp_solve_soft_forces(&problem, &limits, HP_FORCE_TENSION_ONLY, cfg.stepDamp, &work, T) == HP_FORCE_INVALID) {
-		std::fill_n(T, numAnchors, 0.0F);
-	}
-
-	applyA(A, numAnchors, T, out.achievedForce);
-	out.residual[0] = out.requestedForce[0] - out.achievedForce[0];
-	out.residual[1] = out.requestedForce[1] - out.achievedForce[1];
-	out.residual[2] = out.requestedForce[2] - out.achievedForce[2];
-
-	out.supportedGravityFrac = 0.0f;
-	if (!cfg.ignoreGravity && out.requestedForce[2] > 1e-9f) {
-		out.supportedGravityFrac = out.achievedForce[2] / out.requestedForce[2];
-	}
-}
-
-void HangprinterKinematics::StaticForcesQp(
-	const float mover[3],
-	const StaticForcesConfig &cfg,
-	StaticForcesResult &out) const noexcept
-{
-	float *T = out.tensions;
-	const bool hasAttachments = invAttachmentRadius > 0.0F;
-	float A[HANGPRINTER_MAX_ROWS * HANGPRINTER_MAX_ANCHORS] = {0.0f};
-	float exits[HANGPRINTER_MAX_ANCHORS][3];
-	LineExits(mover, exits);
-	if (hasAttachments) {
-		build_wrench_matrix(mover, exits, attachments, invAttachmentRadius, numAnchors, A);
-	} else {
-		build_direction_matrix(mover, exits, numAnchors, A);
-	}
-
-	// Requested force, followed by the requested moment (always zero)
-	float wrench[HANGPRINTER_MAX_ROWS] = { 0.0F };
-	if (!cfg.ignoreGravity) {
-		wrench[2] = cfg.massKg * cfg.g;
-	}
-	std::copy_n(wrench, 3, out.requestedForce);
-	const hp_force_problem problem = { hasAttachments ? 6 : 3, static_cast<int>(numAnchors), A, wrench,
-	                                   hasAttachments ? cfg.lambdaMoments : cfg.lambda, cfg.tol, cfg.maxItersTarget };
-	const hp_force_limits limits = { cfg.Tmin, cfg.Tmax, cfg.ignorePretension };
-	hp_box_workspace work;
-	if (hp_solve_bounded_tensions(&problem, &limits, &work, T) == HP_FORCE_INVALID) {
-		std::fill_n(T, numAnchors, 0.0F);
-	}
-
-	applyA(A, numAnchors, T, out.achievedForce);
-	out.residual[0] = out.requestedForce[0] - out.achievedForce[0];
-	out.residual[1] = out.requestedForce[1] - out.achievedForce[1];
-	out.residual[2] = out.requestedForce[2] - out.achievedForce[2];
-	out.supportedGravityFrac = 0.0f;
-	if (!cfg.ignoreGravity && out.requestedForce[2] > 1e-9f) {
-		out.supportedGravityFrac = out.achievedForce[2] / out.requestedForce[2];
+	// Hold normalized moment equations more tightly than force alone.
+	const float wrench[HANGPRINTER_MAX_ROWS] = { 0.0F, 0.0F, ignoreGravity ? 0.0F : moverWeight_kg * 9.81F };
+	const hp_force_problem problem = { hasAttachments ? 6 : 3, static_cast<int>(numAnchors),
+		work.matrix, wrench, hasAttachments ? 1e-5F : 1e-3F, 1e-3F, 100 };
+	const hp_force_limits limits = { minForce_Newton, maxForce_Newton, ignorePretension };
+	// Start the selected union member's lifetime in place. No heap allocation.
+	const hp_force_result status = (flexAlgorithm == FlexAlgorithm::Tikhonov)
+		? hp_solve_soft_forces(&problem, &limits, HP_FORCE_TENSION_ONLY, 0.75F, new (&work.soft) hp_soft_workspace, tensions)
+		: hp_solve_bounded_tensions(&problem, &limits, new (&work.box) hp_box_workspace, tensions);
+	if (status == HP_FORCE_INVALID)
+	{
+		std::fill_n(tensions, numAnchors, 0.0F);
 	}
 }
 

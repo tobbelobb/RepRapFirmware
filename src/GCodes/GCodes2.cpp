@@ -4287,7 +4287,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 
 						if (!ok)
 						{
-							reply.copy("Unknown kinematics type");
+							reply.copy("Unknown kinematics type or insufficient RAM for kinematics");
 							result = GCodeResult::error;
 							break;
 						}
