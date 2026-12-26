@@ -270,7 +270,7 @@ bool HangprinterKinematics::ValidPhysicsState(const hp_physics_state& state) con
 		const auto& sp = state.spool[i];
 		if (!std::isfinite(sp.enc_mm) || !std::isfinite(sp.rest_mm)
 			|| !std::isfinite(sp.rho_init) || !std::isfinite(sp.omr_init)
-			|| !(sp.rho_init > 0.0) || sp.omr_init < 0.0 || sp.omr_init > HP_SPOOL_MAX_OMR
+			|| !(sp.rho_init > 0) || sp.omr_init < 0 || sp.omr_init > HP_SPOOL_MAX_OMR
 			|| sp.count > (uint16_t)HP_SPOOL_MAX_COILS)
 		{
 			return false;
@@ -279,8 +279,8 @@ bool HangprinterKinematics::ValidPhysicsState(const hp_physics_state& state) con
 		{
 			const double g = (double)sp.coils[c].geom_mm;
 			const double d = (double)sp.coils[c].deficit_mm;
-			if (!std::isfinite(g) || !std::isfinite(d) || g < 0.0 || d < 0.0
-				|| (g == 0.0 && d > 0.0) || d > g * HP_SPOOL_MAX_OMR + 1e-6)
+			if (!std::isfinite(g) || !std::isfinite(d) || g < 0 || d < 0
+				|| (g == 0 && d > 0) || d > g * HP_SPOOL_MAX_OMR + (double)1e-6)
 			{
 				return false;
 			}
@@ -299,7 +299,7 @@ void HangprinterKinematics::ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX
 												 (double)linesPerAxis[i], (double)spoolRadii[i],
 												 (double)spoolFlattening, strainedSpoolStorage ? 1 : 0,
 												 (double)springKPerUnitLength);
-			omr0[i] = std::isfinite(omr) ? hp_spool_clamp_omr(omr) : 0.0;
+			omr0[i] = std::isfinite(omr) ? hp_spool_clamp_omr(omr) : 0;
 		}
 		else
 		{
@@ -308,9 +308,8 @@ void HangprinterKinematics::ComputeInitialStorageOmr(double omr0[HANGPRINTER_MAX
 	}
 }
 
-hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation, bool uncertain) const noexcept
+void HangprinterKinematics::InitHomePhysicsState(hp_physics_state& st, uint32_t generation, bool uncertain) const noexcept
 {
-	hp_physics_state st{};
 	double omr0[HANGPRINTER_MAX_ANCHORS] = {};
 	ComputeInitialStorageOmr(omr0);
 	uint32_t flags = IsSpoolHistoryTracked() ? (uint32_t)HP_PHYSICS_FLAG_SPOOL_HISTORY : 0u;
@@ -318,8 +317,9 @@ hp_physics_state HangprinterKinematics::MakeHomePhysicsState(uint32_t generation
 	{
 		flags |= (uint32_t)HP_PHYSICS_FLAG_UNCERTAIN;
 	}
+	// Clear unused coils too, without putting a complete history on the task stack.
+	memset(&st, 0, sizeof(st));
 	hp_physics_state_init_home(&st, (uint16_t)numAnchors, flags, omr0, generation);
-	return st;
 }
 
 void HangprinterKinematics::ResetPhysicsStatesToOrigin(bool uncertain) noexcept
@@ -329,7 +329,7 @@ void HangprinterKinematics::ResetPhysicsStatesToOrigin(bool uncertain) noexcept
 	{
 		physicsGeneration = 1u;
 	}
-	executedState = MakeHomePhysicsState(physicsGeneration, uncertain);
+	InitHomePhysicsState(executedState, physicsGeneration, uncertain);
 	plannedState = executedState;
 	executedHasMotion = false;
 	plannedHasMotion = false;
@@ -374,7 +374,7 @@ void HangprinterKinematics::SyncSinglePhysicsStateFlags(hp_physics_state& st, si
 	for (uint16_t i = 0u; i < clampedNew; ++i)
 	{
 		st.spool[i].omr_init = omr0[i];
-		st.spool[i].rho_init = 1.0 - omr0[i];
+		st.spool[i].rho_init = 1 - omr0[i];
 	}
 }
 
@@ -424,7 +424,7 @@ bool HangprinterKinematics::ApplyMotorCommit(hp_physics_state& state, const int3
 	for (size_t i = 0; i < limit; ++i)
 	{
 		encMm[i] = (double)MotorStepsToRelativePayout(motorPos[i], i);
-		if (!std::isfinite(state.spool[i].enc_mm) || fabs(encMm[i] - state.spool[i].enc_mm) > 1.0e-12)
+		if (!std::isfinite(state.spool[i].enc_mm) || fabs(encMm[i] - state.spool[i].enc_mm) > (double)1.0e-12)
 		{
 			moved = true;
 		}
@@ -458,7 +458,7 @@ bool HangprinterKinematics::PaysBelowTuning(const hp_spool_axis_state& spool, si
 		return false;
 	}
 	const double ahead = targetEnc - spool.enc_mm;
-	if (!(ahead > 0.0))
+	if (!(ahead > 0))
 	{
 		return false;
 	}
@@ -471,7 +471,7 @@ bool HangprinterKinematics::PaysBelowTuning(const hp_spool_axis_state& spool, si
 	{
 		known += (double)spool.coils[k].geom_mm;
 	}
-	return ahead > known + 1.0e-6 * (1.0 + known);
+	return ahead > known + (double)1.0e-6 * (1 + known);
 }
 
 static inline float hyp3(float const a[3], float const b[3]) {
@@ -1408,7 +1408,7 @@ void HangprinterKinematics::InitializePhysicalStorageState(const float machinePo
 	flexChangePending = false;
 	if (reprap.GetMove().IsSimulating())
 	{
-		plannedState = MakeHomePhysicsState(executedState.generation, false);
+		InitHomePhysicsState(plannedState, executedState.generation, false);
 		plannedHasMotion = false;
 		if (machinePos != nullptr)
 		{
@@ -2022,7 +2022,7 @@ void HangprinterKinematics::StartStrainTuning(const float holdForce[]) noexcept
 		if (std::isfinite(omr))
 		{
 			executedState.spool[i].omr_init = omr;
-			executedState.spool[i].rho_init = 1.0 - omr;
+			executedState.spool[i].rho_init = 1 - omr;
 		}
 	}
 	executedHasMotion = true;
@@ -2063,7 +2063,7 @@ void HangprinterKinematics::AlignStrainTuning(const float machinePos[3], const f
 		rest[i] = (double)hp_relative_payout(lengths[i], distancesOrigin[i], homeFlex[i] - stretch);
 		// Below the coils that homing wound, the rope is what it was
 		executedState.spool[i].omr_init = omr0[i];
-		executedState.spool[i].rho_init = 1.0 - omr0[i];
+		executedState.spool[i].rho_init = 1 - omr0[i];
 	}
 	(void)hp_physics_state_rebase_rest(&executedState, rest);
 	tunedFloorAxes = 0u;
