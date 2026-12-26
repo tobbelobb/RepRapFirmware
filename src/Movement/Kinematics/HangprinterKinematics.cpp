@@ -6,14 +6,14 @@
  */
 
 #include "HangprinterKinematics.h"
-#include "ForwardWorkspace.h"
-#include "SwivelPulley.h"
 #include "line_transforms.h"
 
 #if SUPPORT_HANGPRINTER
 
 #define HP_EQ_MAX_AXES HANGPRINTER_MAX_ANCHORS
 #include "equilibrium.h"
+#define HP_FORWARD_MAX_AXES HANGPRINTER_MAX_ANCHORS
+#include "forward_solver.h"
 
 #include <array>
 #include <algorithm>
@@ -1482,43 +1482,8 @@ void HangprinterKinematics::OnSimulationModeChanged(SimulationMode simMode) noex
 // and where the line leaves the anchor towards it
 float HangprinterKinematics::LineLength(const float pos[3], size_t i, float exit[3]) const noexcept
 {
-	if (!(pulleyRadii[i] > 0.0F))
-	{
-		memcpyf(exit, anchors[i], 3);
-		return hyp3(pos, anchors[i]);
-	}
-	const double entry[3] = { anchors[i][0], anchors[i][1], anchors[i][2] };
-	const double axis[3] = { swivelAxes[i][0], swivelAxes[i][1], swivelAxes[i][2] };
-	const double p[3] = { pos[0], pos[1], pos[2] };
-	double out[3];
-	const double length = hp_swivel_length(entry, axis, pulleyRadii[i], p, out);
-	for (size_t j = 0; j < 3; ++j)
-	{
-		exit[j] = (float)out[j];
-	}
-	return (float)length;
-}
-
-// How much of the free span's sideways curvature the turning fork takes away,
-// across the wheel plane with the given normal (see hp_swivel_turn)
-float HangprinterKinematics::LineTurn(const float pos[3], size_t i, const float exit[3], float normal[3]) const noexcept
-{
-	normal[0] = normal[1] = normal[2] = 0.0F;
-	if (!(pulleyRadii[i] > 0.0F))
-	{
-		return 0.0F;
-	}
-	const double entry[3] = { anchors[i][0], anchors[i][1], anchors[i][2] };
-	const double axis[3] = { swivelAxes[i][0], swivelAxes[i][1], swivelAxes[i][2] };
-	const double p[3] = { pos[0], pos[1], pos[2] };
-	const double e[3] = { exit[0], exit[1], exit[2] };
-	double n[3];
-	const double k = hp_swivel_turn(entry, axis, pulleyRadii[i], p, e, n);
-	for (size_t j = 0; j < 3; ++j)
-	{
-		normal[j] = (float)n[j];
-	}
-	return (float)k;
+	const hp_line_geometry line = { anchors[i], swivelAxes[i], pulleyRadii[i] };
+	return hp_routed_length(&line, pos, exit);
 }
 
 void HangprinterKinematics::LineExits(const float pos[3], float exits[HANGPRINTER_MAX_ANCHORS][3]) const noexcept
@@ -1624,261 +1589,6 @@ void HangprinterKinematics::PayoutCorrections(float const machinePos[3], float c
 }
 
 // Start of forward kinematics stuff
-float HangprinterKinematics::ResidualsAndDerivatives(
-                                     const float linePositions[HANGPRINTER_MAX_ANCHORS],
-                                     float const pos[3],
-                                     float residuals[HANGPRINTER_MAX_ANCHORS],
-                                     float jacobian[HANGPRINTER_MAX_ANCHORS][3],
-                                     float (*hessians)[3][3], const hp_sheave_route *routes,
-                                     const hp_physics_state *state) const noexcept {
-	float baseImpact[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	float impactPlus[3][HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	float impactMinus[3][HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	constexpr float impactStep = 1e-3F;
-
-	// Motor positions include the stretch only after a move has applied it. Callers that supply a sheave state ask for
-	// the enabled model instead.
-	if (routes ? flexEnabled : plannedStretchApplied) {
-		PayoutCorrections(pos, baseImpact, routes, state);
-		for (size_t axis = 0; axis < 3; ++axis) {
-			float shifted[3] = { pos[0], pos[1], pos[2] };
-			shifted[axis] += impactStep;
-			PayoutCorrections(shifted, impactPlus[axis], routes, state);
-			shifted[axis] = pos[axis];
-			shifted[axis] -= impactStep;
-			PayoutCorrections(shifted, impactMinus[axis], routes, state);
-		}
-	}
-
-	float cost = 0.0F;
-	for (size_t i = 0; i < numAnchors; ++i) {
-		// Lengths grow along the free span, from where the line leaves its anchor
-		float exit[3];
-		const float length = LineLength(pos, i, exit);
-		float diff[3] = { pos[0] - exit[0], pos[1] - exit[1], pos[2] - exit[2] };
-		float distance = norm(diff);
-		if (distance < 1e-6F) {
-			distance = 1e-6F;
-		}
-		const float invLen = 1.0F / distance;
-		const float invLen3 = invLen * invLen * invLen;
-
-		const float flex = baseImpact[i];
-		const float foundLinePos = hp_relative_payout(length, distancesOrigin[i], flex);
-		residuals[i] = foundLinePos - linePositions[i];
-
-		if (hessians) {
-			float (&H)[3][3] = hessians[i];
-			float normal[3];
-			const float turn = LineTurn(pos, i, exit, normal) * invLen;
-			for (size_t r = 0; r < 3; ++r) {
-				for (size_t c = 0; c < 3; ++c) {
-					const float id = (r == c) ? invLen : 0.0F;
-					H[r][c] = id - diff[r] * diff[c] * invLen3 - turn * normal[r] * normal[c];
-				}
-			}
-		}
-
-		for (size_t axis = 0; axis < 3; ++axis) {
-			const float impactDeriv = (impactPlus[axis][i] - impactMinus[axis][i]) / (2.0F * impactStep);
-			jacobian[i][axis] = diff[axis] * invLen + impactDeriv;
-		}
-
-		cost += 0.5F * residuals[i] * residuals[i];
-	}
-	return cost;
-}
-
-static bool solveNormalSystem(const float JTJ[3][3], const float rhs[3], float delta[3]) {
-	FixedMatrix<float, 3, 4> system{};
-	for (size_t r = 0; r < 3; ++r) {
-		for (size_t c = 0; c < 3; ++c) {
-			system(r, c) = JTJ[r][c];
-		}
-		system(r, 3) = rhs[r];
-	}
-	if (!system.GaussJordan(3, 4)) {
-		return false;
-	}
-	delta[0] = system(0, 3);
-	delta[1] = system(1, 3);
-	delta[2] = system(2, 3);
-	return true;
-}
-
-void HangprinterKinematics::AccumulateJtJandGrad(
-       float const J[HANGPRINTER_MAX_ANCHORS][3],
-       float const residuals[HANGPRINTER_MAX_ANCHORS],
-       float JTJ[3][3], float grad[3]) const noexcept {
-	for (size_t i = 0; i < 3; ++i) {
-		grad[i] = 0.0F;
-		for (size_t j = 0; j < 3; ++j) {
-			JTJ[i][j] = 0.0F;
-		}
-	}
-
-	for (size_t i = 0; i < numAnchors; ++i) {
-		grad[0] += J[i][0] * residuals[i];
-		grad[1] += J[i][1] * residuals[i];
-		grad[2] += J[i][2] * residuals[i];
-
-		JTJ[0][0] += J[i][0] * J[i][0];
-		JTJ[0][1] += J[i][0] * J[i][1];
-		JTJ[0][2] += J[i][0] * J[i][2];
-		JTJ[1][0] += J[i][1] * J[i][0];
-		JTJ[1][1] += J[i][1] * J[i][1];
-		JTJ[1][2] += J[i][1] * J[i][2];
-		JTJ[2][0] += J[i][2] * J[i][0];
-		JTJ[2][1] += J[i][2] * J[i][1];
-		JTJ[2][2] += J[i][2] * J[i][2];
-	}
-}
-
-
-// A 3T (no rotations) version of Henry Mahnke & Ryan J. Caverly's
-// "Fast and Reliable Iterative Cable-Driven Parallel Robot Forward Kinematics: A Quadratic Approximation Approach"
-// https://doi.org/10.1007/978-3-031-94608-0_1
-// Extensive testing and comparisons to other methods done in
-// github.com/tobbelobb/hangprinter-forward-transform
-HangprinterKinematics::SolverResult HangprinterKinematics::SolveHybrid(
-                                      const float linePositions[HANGPRINTER_MAX_ANCHORS],
-                                      float initial[3],
-                                      float eta,
-                                      float tol,
-                                      size_t halleyIters,
-                                      size_t maxIters, const hp_sheave_route *routes,
-                                      const hp_physics_state *state) const noexcept {
-	SolverResult result{};
-	result.pos[0] = initial[0];
-	result.pos[1] = initial[1];
-	result.pos[2] = initial[2];
-    double geometry[HANGPRINTER_MAX_ANCHORS][3], ranges[HANGPRINTER_MAX_ANCHORS];
-    for (size_t i=0;i<numAnchors;++i) {
-        for (size_t j=0;j<3;++j) geometry[i][j]=anchors[i][j];
-        // Seed swivel pulleys as pinholes at their entry points
-        ranges[i]=double(norm(anchors[i]))+linePositions[i];
-    }
-    double candidates[3][3], normal[3]; int planar=0;
-    int candidateCount=hp_range_candidates(geometry,ranges,numAnchors,candidates,normal,&planar);
-    if (!candidateCount) return result;
-    float residuals0[HANGPRINTER_MAX_ANCHORS], J0[HANGPRINTER_MAX_ANCHORS][3];
-    double initialPos[3]={initial[0],initial[1],initial[2]};
-    result.cost=hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,initialPos)
-        ? ResidualsAndDerivatives(linePositions,initial,residuals0,J0,nullptr, routes, state)
-        : std::numeric_limits<float>::infinity();
-    for (int i=0;i<candidateCount;++i) {
-        if (!hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,candidates[i])) continue;
-        float trial[3]={(float)candidates[i][0],(float)candidates[i][1],(float)candidates[i][2]};
-        float cost=ResidualsAndDerivatives(linePositions,trial,residuals0,J0,nullptr, routes, state);
-        if (cost<result.cost) { result.cost=cost;for (int j=0;j<3;++j) result.pos[j]=trial[j]; }
-    }
-    if (!std::isfinite(result.cost)) return result;
-	size_t iter = 0;
-	for (; iter < halleyIters && iter < maxIters; ++iter) {
-		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-		float J[HANGPRINTER_MAX_ANCHORS][3];
-		float H[HANGPRINTER_MAX_ANCHORS][3][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, H, routes, state);
-
-		float Jbar[HANGPRINTER_MAX_ANCHORS][3];
-		{
-			float JTJ[3][3];
-			float grad[3];
-			AccumulateJtJandGrad(J, residuals, JTJ, grad);
-			JTJ[0][0] += eta;
-			JTJ[1][1] += eta;
-			JTJ[2][2] += eta;
-
-			float deltaLm[3] = { 0.0F };
-			float rhs1[3] = {-grad[0], -grad[1], -grad[2]};
-			if (!solveNormalSystem(JTJ, rhs1, deltaLm)) {
-				break;
-			}
-
-			float Hbar[HANGPRINTER_MAX_ANCHORS][3];
-			for (size_t i = 0; i < numAnchors; ++i) {
-				Hbar[i][0] = deltaLm[0] * H[i][0][0] + deltaLm[1] * H[i][1][0] + deltaLm[2] * H[i][2][0];
-				Hbar[i][1] = deltaLm[0] * H[i][0][1] + deltaLm[1] * H[i][1][1] + deltaLm[2] * H[i][2][1];
-				Hbar[i][2] = deltaLm[0] * H[i][0][2] + deltaLm[1] * H[i][1][2] + deltaLm[2] * H[i][2][2];
-			}
-
-			for (size_t i = 0; i < numAnchors; ++i) {
-				Jbar[i][0] = J[i][0] + 0.5F * Hbar[i][0];
-				Jbar[i][1] = J[i][1] + 0.5F * Hbar[i][1];
-				Jbar[i][2] = J[i][2] + 0.5F * Hbar[i][2];
-			}
-		}
-
-		float delta[3] = { 0.0F };
-		{
-			float JTJ2[3][3];
-			float grad2[3];
-			AccumulateJtJandGrad(Jbar, residuals, JTJ2, grad2);
-			JTJ2[0][0] += eta;
-			JTJ2[1][1] += eta;
-			JTJ2[2][2] += eta;
-
-			float rhs2[3] = {-grad2[0], -grad2[1], -grad2[2]};
-			if (!solveNormalSystem(JTJ2, rhs2, delta)) {
-				break;
-			}
-		}
-
-		result.pos[0] = result.pos[0] + delta[0];
-		result.pos[1] = result.pos[1] + delta[1];
-		result.pos[2] = result.pos[2] + delta[2];
-        double position[3]={result.pos[0],result.pos[1],result.pos[2]};
-        hp_reflect_above(geometry[0],normal,planar,position);
-        for (int j=0;j<3;++j) result.pos[j]=position[j];
-		result.iterations = iter + 1;
-		if (norm(delta) < tol) {
-			result.converged = true;
-			break;
-		}
-	}
-
-	for (; iter < maxIters && !result.converged; ++iter) {
-		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-		float J[HANGPRINTER_MAX_ANCHORS][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, J, nullptr, routes, state);
-
-		float JTJ[3][3];
-		float grad[3];
-		AccumulateJtJandGrad(J, residuals, JTJ, grad);
-		JTJ[0][0] += eta;
-		JTJ[1][1] += eta;
-		JTJ[2][2] += eta;
-
-		float delta[3] = { 0.0F };
-		float rhs3[3] = {-grad[0], -grad[1], -grad[2]};
-		if (!solveNormalSystem(JTJ, rhs3, delta)) {
-			break;
-		}
-
-		result.pos[0] = result.pos[0] + delta[0];
-		result.pos[1] = result.pos[1] + delta[1];
-		result.pos[2] = result.pos[2] + delta[2];
-        double position[3]={result.pos[0],result.pos[1],result.pos[2]};
-        hp_reflect_above(geometry[0],normal,planar,position);
-        for (int j=0;j<3;++j) result.pos[j]=position[j];
-		result.iterations = iter + 1;
-		if (norm(delta) < tol) {
-			result.converged = true;
-			break;
-		}
-	}
-
-	{
-		float residuals[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-		float Jtmp[HANGPRINTER_MAX_ANCHORS][3];
-		result.cost = ResidualsAndDerivatives(linePositions, result.pos, residuals, Jtmp, nullptr, routes, state);
-	}
-    double finalPosition[3]={result.pos[0],result.pos[1],result.pos[2]};
-    if (!hp_forward_allowed(geometry,numAnchors,(int)anchorMode,normal,planar,finalPosition)) result.converged=false;
-	return result;
-}
-
-
 // Remember a valid Cartesian position as the placeholder for a failed forward transform.
 // Simulated moves leave it alone, like the executed physics state, so a simulation cannot change it.
 void HangprinterKinematics::RecordKnownCartesianPos(const float pos[]) const noexcept
@@ -1930,16 +1640,37 @@ bool HangprinterKinematics::ReconstructAtPhysicsState(const int32_t motorPos[], 
                                                       size_t routeCount) const noexcept {
     if (!motorPos || !machinePos || !ValidPhysicsState(state)) return false;
     if ((routes || routeCount) && !ValidSheaveState(routes, routeCount)) return false;
-	// Define the line positions the solver should try to find
-	float linePositions[HANGPRINTER_MAX_ANCHORS] = { 0.0F };
-	for (size_t i = 0; i < numAnchors; ++i) {
-		linePositions[i] = MotorStepsToRelativePayout(motorPos[i], i);
-	};
+	hp_line_geometry lines[HANGPRINTER_MAX_ANCHORS];
+	float payout[HANGPRINTER_MAX_ANCHORS];
+	for (size_t i = 0; i < numAnchors; ++i)
+	{
+		lines[i] = { anchors[i], swivelAxes[i], pulleyRadii[i] };
+		payout[i] = MotorStepsToRelativePayout(motorPos[i], i);
+	}
 
-	float guess[3] = { 0.0F };
-	SolverResult const res = SolveHybrid(linePositions, guess, 1e-3F, 1e-3F, 3, 30, routes, &state);
-	if (!res.converged || !std::isfinite(res.cost) || res.cost > 10.0F
-	    || !std::isfinite(res.pos[0]) || !std::isfinite(res.pos[1]) || !std::isfinite(res.pos[2])) {
+	// A supplied sheave snapshot requests the enabled model. For ordinary motor
+	// positions, include stretch only after a move has actually applied it.
+	struct Snapshot
+	{
+		const HangprinterKinematics *machine;
+		const hp_sheave_route *contacts;
+		const hp_physics_state *physics;
+	};
+	const Snapshot snapshot = { this, routes, &state };
+	const hp_forward_corrections corrections = [](const void *context, const float pos[3], float *out) noexcept
+	{
+		const auto& frozen = *static_cast<const Snapshot *>(context);
+		frozen.machine->PayoutCorrections(pos, out, frozen.contacts, frozen.physics);
+	};
+	const bool applyStretch = routes ? flexEnabled : plannedStretchApplied;
+	const hp_forward_problem problem = { numAnchors, (int)anchorMode, lines, distancesOrigin,
+		payout, applyStretch ? corrections : nullptr, &snapshot };
+	const hp_forward_options options = { 1e-3F, 1e-3F, 3, 30, 0.0F };
+	const float guess[3] = { 0.0F };
+	hp_forward_workspace work;
+	const hp_forward_result res = hp_forward_solve(&problem, guess, &options, &work);
+	if (res.status != HP_FORWARD_CONVERGED || res.cost > 10.0F)
+	{
 		return false;
 	}
 	machinePos[0] = res.pos[0];
