@@ -7,7 +7,7 @@
  *  This file contains the code to see what G, M or T command we have and start processing it.
  */
 #include "GCodes.h"
-#ifdef RRF_HOST_BUILD
+#if RRF_HOST_BUILD
 # include <HostIdle.h>
 #endif
 
@@ -769,7 +769,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 		}
 #endif
 
-#ifdef RRF_HOST_BUILD
+#if RRF_HOST_BUILD
 		// Live capture ends with the HTTP reply. An SD print runs independently
 		// on the file channel, including when started from inside a macro.
 		if (HostIdle::IsServerMode() && (code == 32 || (code == 24 && !reprap.GetMove().IsFeedHoldActive())))
@@ -1413,7 +1413,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 					// In case there are short periods of time when PrintMonitor says a file is printing but the file is not open, or DSF passes M27 to us, check that we have a file
 					if (fileBeingPrinted.IsLive())
 					{
-						reply.printf("SD printing byte %u/%u", GetPrintingFilePosition(), fileBeingPrinted.Length());
+						reply.printf("SD printing byte %" PRIu32 "/%" PRIu32, GetPrintingFilePosition(), fileBeingPrinted.Length());
 						break;
 					}
 				}
