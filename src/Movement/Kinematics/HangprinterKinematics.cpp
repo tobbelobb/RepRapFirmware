@@ -532,13 +532,12 @@ void HangprinterKinematics::Recalc() noexcept
 	invAttachmentRadius = (attachmentRadiusSq > 1.0e-9F) ? fastSqrtf((float)numAnchors / attachmentRadiusSq) : 0.0F;
 
 	//// Line buildup compensation
-	float stepsPerUnitTimesRTmp[HANGPRINTER_MAX_ANCHORS] = { 0.0 };
 	Move& move = reprap.GetMove();								 // No const because we want to set drive steps per unit
 	for (size_t i = 0; i < numAnchors; ++i)
 	{
 		const uint8_t driver = move.GetAxisDriversConfig(i).driverNumbers[0].localDriver; // Only supports single driver
 		bool dummy;
-		stepsPerUnitTimesRTmp[i] =
+		const float stepsTimesRadius =
 			(
 				(float)(mechanicalAdvantage[i])
 				* fullStepsPerMotorRev[i]
@@ -547,27 +546,11 @@ void HangprinterKinematics::Recalc() noexcept
 			)
 			/ (2.0 * Pi * motorGearTeeth[i]);
 
-		const float stepsPerMmThisAxis = stepsPerUnitTimesRTmp[i] / spoolRadii[i];
-		stepsPerMmAtOrigin[i] = stepsPerMmThisAxis;
-
-		const float k2Val = -(float)(mechanicalAdvantage[i] * linesPerSpool[i]) * spoolBuildupFactor;
-		if (fabsf(k2Val) <= 1.0e-9F)
-		{
-			k2[i] = 0.0F;
-			k0[i] = 0.0F;
-			useConstantSpoolModel[i] = true;
-		}
-		else
-		{
-			k2[i] = k2Val;
-			k0[i] = 2.0 * stepsPerUnitTimesRTmp[i] / k2Val;
-			useConstantSpoolModel[i] = false;
-		}
-
-		spoolRadiiSq[i] = spoolRadii[i] * spoolRadii[i];
+		drums[i] = hp_drum_model(spoolRadii[i], stepsTimesRadius, (float)mechanicalAdvantage[i],
+								 (float)linesPerSpool[i], spoolBuildupFactor, 1.0e-9F);
 
 		// Calculate the steps per unit that is correct at the origin
-		move.SetDriveStepsPerMm(i, stepsPerMmThisAxis, 0);
+		move.SetDriveStepsPerMm(i, drums[i].units_per_mm, 0);
 	}
 
 #if HANGPRINTER_DUAL_CAN
@@ -1496,23 +1479,13 @@ void HangprinterKinematics::LineExits(const float pos[3], float exits[HANGPRINTE
 
 inline float HangprinterKinematics::MotorStepsToRelativePayout(const int32_t motorPos, size_t axis) const noexcept
 {
-	if (useConstantSpoolModel[axis])
-	{
-		return (float)motorPos / stepsPerMmAtOrigin[axis];
-	}
-	const float deltaRadius = motorPos / k0[axis];
-	return deltaRadius * (2.0F * spoolRadii[axis] + deltaRadius) / k2[axis];
+	return hp_drum_payout(&drums[axis], (float)motorPos);
 }
 
 
 float HangprinterKinematics::RelativePayoutToMotorSteps(float payout, size_t i) const noexcept
 {
-	if (useConstantSpoolModel[i])
-	{
-		return payout * stepsPerMmAtOrigin[i];
-	}
-	const float radius = fastSqrtf(spoolRadiiSq[i] + payout * k2[i]);
-	return payout * (k0[i] * k2[i]) / (radius + spoolRadii[i]);
+	return hp_drum_motor(&drums[i], payout, HP_DRUM_REJECT);
 }
 
 void HangprinterKinematics::RoutedLengths(const float pos[3], float lengths[]) const noexcept
