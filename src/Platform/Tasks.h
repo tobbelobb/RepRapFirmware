@@ -18,6 +18,10 @@ namespace Tasks
 	TaskHandle GetMainTask() noexcept;
 	void TerminateMainTask() noexcept;
 	ptrdiff_t GetNeverUsedRam() noexcept;
+	// Optional configuration storage. Return nullptr on exhaustion, preserving a
+	// margin for runtime use. Only TryMalloc storage can be returned with free().
+	extern "C" void *_ecv_null TryMalloc(size_t sz, size_t reserve = 0) noexcept;
+	void *_ecv_null TryAllocPermanent(size_t sz, std::align_val_t align) noexcept;
 	void *AllocPermanent(size_t sz, std::align_val_t align = (std::align_val_t)
 #if SAME70
 		__STDCPP_DEFAULT_NEW_ALIGNMENT__

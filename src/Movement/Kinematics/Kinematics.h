@@ -236,7 +236,9 @@ public:
 	// Override this virtual destructor if your constructor allocates any dynamic memory
 	virtual ~Kinematics() override { }
 
-	// Factory function to create a particular kinematics object and return a pointer to it, or nullptr if no matching kinematics was found
+	// Factories return nullptr if there is no match or insufficient memory.
+	void *operator new(size_t size) noexcept;
+	void operator delete(void *ptr) noexcept;
 	static Kinematics *_ecv_from _ecv_null Create(const char *_ecv_array name, int legacyTypeNumber) noexcept;
 
 	// Functions that return information held in this base class

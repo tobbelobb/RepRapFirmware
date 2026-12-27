@@ -286,7 +286,22 @@ static void* sbrk_aligned(RARG malloc_size_t s)
   *   Walk through the free list to find the first match. If fails to find
   *   one, call sbrk to allocate a new chunk.
   */
+/* Only opt-in callers may recover from insufficient heap. Use the same
+ * free list and chunk layout so these blocks can be released with free. */
+extern void *TryExtendHeap(size_t bytes, size_t reserve);
+static void *allocate_chunk(RARG malloc_size_t s, const size_t *reserve);
+
 void * nano_malloc(RARG malloc_size_t s)
+{
+    return allocate_chunk(RCALL s, NULL);
+}
+
+void *TryMalloc(malloc_size_t s, size_t reserve)
+{
+    return allocate_chunk(RCALL s, &reserve);
+}
+
+static void *allocate_chunk(RARG malloc_size_t s, const size_t *reserve)
 {
     chunk *p, *r;
     char * ptr, * align_ptr;
@@ -358,7 +373,20 @@ void * nano_malloc(RARG malloc_size_t s)
     /* Failed to find a appropriate chunk. Ask for more memory */
     if (r == NULL)
     {
-        r = sbrk_aligned(RCALL alloc_size);
+        if (reserve != NULL)
+        {
+            if (sbrk_start == NULL) sbrk_start = _SBRK_R(RCALL 0);
+            r = TryExtendHeap(alloc_size, *reserve);
+            if (r == NULL)
+            {
+                MALLOC_UNLOCK;
+                return NULL;
+            }
+        }
+        else
+        {
+            r = sbrk_aligned(RCALL alloc_size);
+        }
 
         /* sbrk returns -1 if fail to allocate */
         if (r == (void *)-1)

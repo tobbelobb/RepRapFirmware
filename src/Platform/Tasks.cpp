@@ -318,6 +318,46 @@ const char *_ecv_array Tasks::GetHeapTop() noexcept
 	return heapTop;
 }
 
+// Configuration changes must be able to fail without invoking the fatal
+// exhaustion handlers in _sbrk and CoreAllocPermanent. Both heap boundaries
+// can move, even outside the malloc mutex. Keep interrupts masked only for
+// the size check and the corresponding bump, never for a free-list search.
+static constexpr size_t ConfigurationRamReserve = 1024;
+
+static bool CanGrowHeap(size_t bytes) noexcept
+{
+	const size_t available = Tasks::GetNeverUsedRam();
+	return available >= ConfigurationRamReserve && bytes <= available - ConfigurationRamReserve;
+}
+
+// Called from nano-mallocr with the malloc mutex held. The chunk size already
+// includes the header and payload padding. Align its start as in sbrk_aligned.
+extern "C" void *TryExtendHeap(size_t bytes, size_t reserve) noexcept
+{
+	AtomicCriticalSectionLocker lock;
+	const size_t padding = -reinterpret_cast<uintptr_t>(heapTop) & (sizeof(void*) - 1);
+	if (bytes > SIZE_MAX - padding || reserve > SIZE_MAX - bytes - padding
+		|| !CanGrowHeap(bytes + padding + reserve))
+	{
+		return nullptr;
+	}
+	char *const chunk = heapTop + padding;
+	heapTop = chunk + bytes;
+	return chunk;
+}
+
+void *_ecv_null Tasks::TryAllocPermanent(size_t sz, std::align_val_t align) noexcept
+{
+	AtomicCriticalSectionLocker lock;
+	const size_t padding = (reinterpret_cast<uintptr_t>(heapLimit) - sz) & (static_cast<size_t>(align) - 1);
+	if (sz > SIZE_MAX - padding || !CanGrowHeap(sz + padding))
+	{
+		return nullptr;
+	}
+	heapLimit -= sz + padding;
+	return const_cast<char *>(heapLimit);
+}
+
 // Allocate memory permanently. Using this saves about 8 bytes per object. You must not call free() on the returned object.
 // It doesn't try to allocate from the free list maintained by malloc, only from virgin memory.
 void *Tasks::AllocPermanent(size_t sz, std::align_val_t align) noexcept
