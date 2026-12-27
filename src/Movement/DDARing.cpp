@@ -6,6 +6,7 @@
  */
 
 #include "DDARing.h"
+#include <new>
 #include "DDA.h"
 #include <Platform/RepRap.h>
 #include "Move.h"
@@ -77,17 +78,75 @@ void DDARing::Init(unsigned int numDdas) noexcept
 	numDdasInRing = numDdas;
 
 	// Build the DDA ring
-	DDA *dda = new DDA(nullptr);
+	DDA *dda = new DDA(nullptr, 0);
 	addPointer = dda;
 	for (size_t i = 1; i < numDdas; i++)
 	{
 		DDA * const oldDda = dda;
-		dda = new DDA(dda);
+		dda = new DDA(dda, i);
 		oldDda->SetPrevious(dda);
 	}
 	addPointer->SetNext(dda);
 	dda->SetPrevious(addPointer);
 	getPointer = addPointer;
+}
+
+// M669 and M595 lock all movement systems and drain the queues. There is
+// no history to copy at this point. Each DDA keeps its original slot number.
+static hp_physics_move_transition *_ecv_array _ecv_null AllocateTransitions(unsigned int count, size_t reserve = 0) noexcept
+{
+	void *const storage = Tasks::TryMalloc(count * sizeof(hp_physics_move_transition), reserve);
+	return storage == nullptr ? nullptr : ::new (storage) hp_physics_move_transition[count]{};
+}
+
+bool DDARing::SetHistoryEnabled(bool enabled) noexcept
+{
+	if (!enabled)
+	{
+		std::free(transitions);
+		transitions = nullptr;
+	}
+	else if (transitions == nullptr)
+	{
+		transitions = AllocateTransitions(numDdasInRing);
+	}
+	return !enabled || transitions != nullptr;
+}
+
+// Reserve all new nodes in one permanent allocation. Nothing in the ring
+// changes until both allocations have succeeded. Keep addPointer->prev
+// intact because it holds the last endpoints.
+bool DDARing::Grow(unsigned int count) noexcept
+{
+	if (count > UINT16_MAX)
+	{
+		return false;
+	}
+	const size_t extra = count - numDdasInRing;
+	auto *const slots = (transitions == nullptr) ? nullptr : AllocateTransitions(count, extra * sizeof(DDA));
+	if (transitions != nullptr && slots == nullptr)
+	{
+		return false;
+	}
+
+	auto *const storage = static_cast<char *>(Tasks::TryAllocPermanent(extra * sizeof(DDA), std::align_val_t(alignof(DDA))));
+	if (storage == nullptr)
+	{
+		std::free(slots);
+		return false;
+	}
+	std::free(transitions);
+	transitions = slots;
+	for (size_t i = 0; i < extra; ++i)
+	{
+		TaskCriticalSectionLocker lock;
+		DDA *const newDda = ::new (storage + i * sizeof(DDA)) DDA(addPointer->GetNext(), numDdasInRing);
+		addPointer->GetNext()->SetPrevious(newDda);
+		addPointer->SetNext(newDda);
+		newDda->SetPrevious(addPointer);
+		++numDdasInRing;
+	}
+	return true;
 }
 
 void DDARing::Exit() noexcept
@@ -115,7 +174,7 @@ void DDARing::RebuildPlannedState(const DDA *stopBefore) noexcept
 	const size_t numTotalAxes = reprap.GetGCodes().GetTotalAxes();
 	for (const DDA *dda = getPointer; dda != stopBefore; dda = dda->GetNext())
 	{
-		kin.ReplayPlannedMove(dda->DriveCoordinates(), dda->GetPhysicsTransition(), numTotalAxes);
+		kin.ReplayPlannedMove(dda->DriveCoordinates(), *_ecv_not_null(GetTransition(*dda)), numTotalAxes);
 	}
 }
 
@@ -124,7 +183,8 @@ GCodeResult DDARing::ConfigureMovementQueue(GCodeBuffer& gb, const StringRef& re
 	bool seen = false;
 	uint32_t numDdasWanted = 0;
 	gb.TryGetUIValue('P', numDdasWanted, seen);
-	gb.TryGetUIValue('R', gracePeriod, seen);
+	uint32_t newGracePeriod = gracePeriod;
+	gb.TryGetUIValue('R', newGracePeriod, seen);
 	if (seen)
 	{
 		if (!reprap.GetGCodes().LockAllMovementSystemsAndWaitForStandstill(gb))
@@ -132,31 +192,12 @@ GCodeResult DDARing::ConfigureMovementQueue(GCodeBuffer& gb, const StringRef& re
 			return GCodeResult::notFinished;
 		}
 
-		if (numDdasWanted > numDdasInRing)
+		if (numDdasWanted > numDdasInRing && !Grow(numDdasWanted))
 		{
-			// Use int64_t for the multiplication to guard against overflow (issue 939)
-			int64_t memoryNeeded = (int64_t)((numDdasWanted - numDdasInRing) * (sizeof(DDA) + 8));
-			memoryNeeded += 1024;					// allow some margin
-			const ptrdiff_t memoryAvailable = Tasks::GetNeverUsedRam();
-			if (memoryNeeded >= memoryAvailable)
-			{
-				reply.printf("insufficient RAM (available %td, needed %" PRIu64 ")", memoryAvailable, memoryNeeded);
-				return GCodeResult::error;
-			}
-
-			// Allocate the extra DDAs and put them in the ring.
-			// We must be careful that addPointer->prev points to the same DDA as before because we fetch the endpoints from there.
-			//TODO can we combine this with the code in Init1?
-			while (numDdasWanted > numDdasInRing)
-			{
-				TaskCriticalSectionLocker lock;
-				DDA * const newDda = new DDA(addPointer->GetNext());
-				addPointer->GetNext()->SetPrevious(newDda);
-				addPointer->SetNext(newDda);
-				newDda->SetPrevious(addPointer);
-				++numDdasInRing;
-			}
+			reply.copy("insufficient RAM for movement queue");
+			return GCodeResult::error;
 		}
+		gracePeriod = newGracePeriod;
 		reprap.MoveUpdated();
 	}
 	else
@@ -221,7 +262,10 @@ MovementError DDARing::AddStandardMove(const RawMove &nextMove, bool doMotorMapp
 		{
 			lastHomingMoveDda = nullptr;
 		}
-		reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), addPointer->GetPhysicsTransition());
+		if (const auto *const tr = GetTransition(*addPointer))
+		{
+			reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), *tr);
+		}
 		addPointer->SetState(DDA::planned);
 		addPointer = addPointer->GetNext();
 		scheduledMoves++;
@@ -324,9 +368,9 @@ uint32_t DDARing::Spin(uint32_t prepareAdvanceTime, SimulationMode simulationMod
 				returnMoveDda = nullptr;
 				reprap.StateUpdated();
 			}
-			if (simulationMode == SimulationMode::off)
+			if (const auto *const tr = GetTransition(*cdda); tr != nullptr && simulationMode == SimulationMode::off)
 			{
-				reprap.GetMove().CommitExecutedMove(cdda->DriveCoordinates(), cdda->GetPhysicsTransition());
+				reprap.GetMove().CommitExecutedMove(cdda->DriveCoordinates(), *tr);
 			}
 			if (cdda->Free())
 			{
@@ -1045,7 +1089,10 @@ void DDARing::CutHomingMove(DDA *cdda) noexcept
 								});
 	if (addPointer->InitStandardMove(*this, lastHomingMove, lastHomingMoveMotorMapping) == MovementError::ok)
 	{
-		reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), addPointer->GetPhysicsTransition());
+		if (const auto *const tr = GetTransition(*addPointer))
+		{
+			reprap.GetMove().CommitPlannedMove(addPointer->DriveCoordinates(), *tr);
+		}
 		addPointer->SetState(DDA::planned);
 		holdBarrier = addPointer;
 		lastHomingMoveDda = addPointer;							// so that a further hold after the release can cut the remainder as well

@@ -11,6 +11,8 @@
 #define SRC_MOVEMENT_DDARING_H_
 
 #include "DDA.h"
+#include "Kinematics/PhysicsStateConfig.h"
+#include <cstdlib>
 
 #if SUPPORT_3RD_ORDER
 # include "MovementProfile.h"
@@ -22,6 +24,14 @@ class DDARing final INHERIT_OBJECT_MODEL
 {
 public:
 	DDARing() noexcept;
+	~DDARing() noexcept { std::free(transitions); }
+	DDARing(const DDARing&) = delete;
+	DDARing& operator=(const DDARing&) = delete;
+	bool SetHistoryEnabled(bool enabled) noexcept;
+	hp_physics_move_transition *_ecv_null GetTransition(const DDA& dda) const noexcept
+	{
+		return (transitions == nullptr) ? nullptr : &transitions[dda.GetRingSlot()];
+	}
 
 	void Init(unsigned int numDdas) noexcept;
 	void Exit() noexcept;
@@ -110,6 +120,7 @@ private:
 	DDA *FindStopPoint() noexcept;
 	DDA *_ecv_null CancelHomingMoveInFlight(bool& wakeAsyncSender) noexcept;
 	void CutHomingMove(DDA *cdda) noexcept;
+	bool Grow(unsigned int count) noexcept;
 	void RebuildPlannedState(const DDA *stopBefore) noexcept;
 	MovementError InsertBeforeBarrier(const RawMove& nextMove, bool doMotorMapping) noexcept;
 
@@ -133,6 +144,7 @@ private:
 	bool heldPositionKnown = true;												// False if the kinematics could not convert the held position, so jogs and the return to heldCoords are refused
 	DDA *_ecv_null volatile returnMoveDda = nullptr;							// The move back to the held position spliced in by ReleaseHold, until it has been executed or discarded
 
+	hp_physics_move_transition *_ecv_array _ecv_null transitions = nullptr;
 	unsigned int numDdasInRing;													// The number of DDAs that this ring contains
 	uint32_t gracePeriod = DefaultGracePeriod;									// The minimum idle time in milliseconds, before we should start a move. Better to have a few moves in the queue so that we can do lookahead
 

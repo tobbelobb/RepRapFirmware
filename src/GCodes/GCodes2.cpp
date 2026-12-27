@@ -4203,7 +4203,12 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 					{
 						// Not in delta mode, so switch to it
 						changedMode = true;
-						move.SetKinematics(nullptr, (int)KinematicsType::linearDelta);
+						if (!move.SetKinematics(nullptr, (int)KinematicsType::linearDelta))
+						{
+							reply.copy("Insufficient RAM for delta kinematics");
+							result = GCodeResult::error;
+							break;
+						}
 					}
 					bool error = false;
 					const bool changed = move.GetKinematics().Configure(code, gb, reply, error);
@@ -4287,7 +4292,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 
 						if (!ok)
 						{
-							reply.copy("Unknown kinematics type");
+							reply.copy("Unknown kinematics type or insufficient RAM for kinematics");
 							result = GCodeResult::error;
 							break;
 						}

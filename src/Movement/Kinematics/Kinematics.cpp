@@ -16,6 +16,8 @@
 #include "FiveBarScaraKinematics.h"
 
 #include <Platform/RepRap.h>
+#include <Platform/Tasks.h>
+#include <cstdlib>
 #include <Movement/Move.h>
 #include <GCodes/GCodes.h>
 #include <GCodes/GCodeBuffer/GCodeBuffer.h>
@@ -285,6 +287,16 @@ void Kinematics::LimitSpeedAndAcceleration(DDA& dda, const float *_ecv_array nor
 		const float xyFactor = xySum * fastSqrtf(fsquare(dx) + fsquare(dy));
 		dda.LimitSpeedAndAcceleration(maxSpeedTimesXySum/xyFactor, maxAccelerationTimesXySum/xyFactor);
 	}
+}
+
+void *Kinematics::operator new(size_t size) noexcept
+{
+	return Tasks::TryMalloc(size);
+}
+
+void Kinematics::operator delete(void *ptr) noexcept
+{
+	std::free(ptr);
 }
 
 /*static*/ Kinematics *_ecv_from _ecv_null Kinematics::Create(const char *_ecv_array _ecv_null name, int legacyTypeNumber) noexcept

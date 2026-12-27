@@ -34,6 +34,7 @@
  */
 
 #include "Move.h"
+#include <Hardware/ExceptionHandlers.h>
 #include "MoveDebugFlags.h"
 #include "StepTimer.h"
 #include <Platform/Platform.h>
@@ -409,6 +410,10 @@ Move::Move() noexcept
 
 	// Kinematics must be set up here because GCodes::Init asks the kinematics for the assumed initial position
 	kinematics = Kinematics::Create(nullptr, KinematicsType::cartesian);	// default to Cartesian
+	if (kinematics == nullptr)
+	{
+		OutOfMemoryHandler();		// only at startup is there no previous kinematics to keep
+	}
 	for (DDARing& ring : rings)
 	{
 		ring.Init(InitialDdaRingLength);
@@ -1144,6 +1149,24 @@ bool Move::SetKinematics(const char *_ecv_array _ecv_null name, int legacyType) 
 	if (nk == nullptr)
 	{
 		return false;
+	}
+	// M665/M669 hold all movement systems at standstill. Enable the slots
+	// before publishing the new kinematics. No allocation occurs while moving.
+	if (nk->HasHistoryPhysicsState() != kinematics->HasHistoryPhysicsState())
+	{
+		for (DDARing& ring : rings)
+		{
+			if (!ring.SetHistoryEnabled(nk->HasHistoryPhysicsState()))
+			{
+				// Only enabling history can fail. The old kinematics is stateless.
+				for (DDARing& previous : rings)
+				{
+					(void)previous.SetHistoryEnabled(false);
+				}
+				delete nk;
+				return false;
+			}
+		}
 	}
 	delete kinematics;
 	kinematics = _ecv_not_null(nk);

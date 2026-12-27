@@ -17,7 +17,6 @@
 #include <Platform/Tasks.h>
 #include "RawMove.h"
 #include <GCodes/SimulationMode.h>
-#include "Kinematics/PhysicsStateConfig.h"
 
 # define DDA_LOG_PROBE_CHANGES	0
 # define DDA_DEBUG_STEP_COUNT	0
@@ -100,9 +99,9 @@ public:
 
 	static constexpr unsigned int NumStateBits = 3;										// how many bits of the flags word the state takes, see Move::GetStuckDiagnostics
 
-	explicit DDA(DDA *_ecv_null n) noexcept;
+	DDA(DDA *_ecv_null n, uint16_t slot) noexcept;
 
-	void* operator new(size_t count) { return Tasks::AllocPermanent(count); }
+	void* operator new(size_t count) { return Tasks::AllocPermanent(count, std::align_val_t(alignof(DDA))); }
 	void* operator new(size_t count, std::align_val_t align) { return Tasks::AllocPermanent(count, align); }
 	void operator delete(void* ptr) noexcept {}
 	void operator delete(void* ptr, std::align_val_t align) noexcept {}
@@ -142,7 +141,7 @@ public:
 
 	const int32_t *_ecv_array DriveCoordinates() const noexcept { return endPoint; }				// Get endpoints of a move in machine coordinates
 	void SetDriveCoordinate(size_t drive, int32_t ep) noexcept;										// Force an end point
-	const hp_physics_move_transition& GetPhysicsTransition() const noexcept { return physicsTransition; }
+	uint16_t GetRingSlot() const noexcept { return ringSlot; }
 	void SetFeedRate(float rate) noexcept { requestedSpeed = rate; }
 	bool GetEndCoordinates(float returnedCoords[MaxAxes]) noexcept;					// Calculate the machine axis coordinates (after bed and skew correction) at the end of this move, returning false if the position is unknown
 
@@ -322,6 +321,7 @@ private:
 
     FilePosition filePos;							// The position in the SD card file after this move was read, or zero if not read from SD card
 	int8_t gCommandNumber;							// Which of G0/G1/G2/G3 generated this move (0-3), or -1 if not a modal motion command; used to restore the modal context on resume
+	const uint16_t ringSlot;							// stable even when hold jogs relink the ring
 
 	int32_t endPoint[MaxAxesPlusExtruders];  		// Machine coordinates of the endpoint
 	float directionVector[MaxAxesPlusExtruders];	// The normalised direction vector - first 3 are XYZ Cartesian coordinates even on a delta
@@ -343,7 +343,6 @@ private:
 	float proportionDone;							// what proportion of the extrusion in the G1 or G0 move of which this is a part has been done after this segment is complete
 	float initialUserC0, initialUserC1;				// if this is a segment of an arc move, the user X and Y coordinates at the start
 	uint32_t clocksNeeded;
-	hp_physics_move_transition physicsTransition;
 
 #if SUPPORT_ASYNC_MOVES
 	LogicalDrivesBitmap ownedDrives;				// logical drives we are allowed to move
