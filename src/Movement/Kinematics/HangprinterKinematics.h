@@ -30,6 +30,11 @@ constexpr size_t HANGPRINTER_MAX_ANCHORS = 8;
 // Three force rows, plus three moment rows when attachments are configured
 constexpr size_t HANGPRINTER_MAX_ROWS = 6;
 
+#define HP_EQ_MAX_AXES HANGPRINTER_MAX_ANCHORS
+#include "equilibrium.h"
+#define HP_FORWARD_MAX_AXES HANGPRINTER_MAX_ANCHORS
+#include "forward_solver.h"
+
 class HangprinterKinematics : public RoundBedKinematics
 {
 public:
@@ -254,37 +259,30 @@ private:
 	hp_span_model SpanModel(size_t axis) const noexcept;
 	hp_winding_model WindingModel(size_t axis) const noexcept;
 	void StaticForces(float const machinePos[3], float F[HANGPRINTER_MAX_ANCHORS]) const noexcept;
-	struct StaticForcesConfig {
-		bool ignoreGravity = false;
-		bool ignorePretension = false;
-		float massKg = 0.0f;
-		float g = 9.81f;
-		float lambda = 1e-3f;
-		// Regularization of the force and moment equations. Balancing moments can
-		// take tension changes that are large compared to the moment they correct,
-		// so these equations are held much harder than lambda would.
-		float lambdaMoments = 1e-5f;
-		float tol = 1e-3f;
-		float stepDamp = 0.75f;
-		int maxItersTarget = 100;
-		const float *Tmax = nullptr;
-		const float *Tmin = nullptr;
+	// Only the Move task uses these two workspaces. A forward trial can call
+	// the force solver, so their lifetimes overlap. Other tasks use local storage.
+	struct ForwardWork
+	{
+		hp_line_geometry lines[HANGPRINTER_MAX_ANCHORS];
+		float payout[HANGPRINTER_MAX_ANCHORS];
+		hp_forward_workspace solver;
 	};
-	struct StaticForcesResult {
-		float *tensions = nullptr;
-		float achievedForce[3] = { 0.0F };
-		float requestedForce[3] = { 0.0F };
-		float residual[3] = { 0.0F };
-		float supportedGravityFrac = 0.0f;
+	struct ForceWork
+	{
+		float matrix[HANGPRINTER_MAX_ROWS * HANGPRINTER_MAX_ANCHORS];
+		float exits[HANGPRINTER_MAX_ANCHORS][3];
+		union
+		{
+			hp_soft_workspace soft;
+			hp_box_workspace box;
+		};
 	};
-	void StaticForcesTikhonov(
-		const float mover[3],
-		const StaticForcesConfig &cfg,
-		StaticForcesResult &out) const noexcept;
-	void StaticForcesQp(
-		const float mover[3],
-		const StaticForcesConfig &cfg,
-		StaticForcesResult &out) const noexcept;
+	mutable ForwardWork moveForwardWork;
+	mutable ForceWork moveForceWork;
+	bool SolveForward(const int32_t motorPos[], const hp_physics_state& state, float machinePos[],
+					  const hp_sheave_route *routes, ForwardWork& work) const noexcept;
+	void SolveForces(const float mover[3], float tensions[], ForceWork& work) const noexcept;
+
 	void PayoutCorrections(float const machinePos[3], float const distances[HANGPRINTER_MAX_ANCHORS],
 	                   float flex[HANGPRINTER_MAX_ANCHORS], const hp_sheave_route *routes = nullptr,
 	                   const hp_physics_state *state = nullptr, double *outOmr = nullptr) const noexcept;

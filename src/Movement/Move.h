@@ -668,7 +668,13 @@ private:
 	// Move task stack size
 	// 250 is not enough when Move and DDA debug are enabled
 	// deckingman's system (MB6HC with CAN expansion) needs at least 365 in 3.3beta3
+#if SUPPORT_HANGPRINTER
+	// Raw motor moves can nest forward, force and swivel calculations.
+	// Include room for hold jogs, libm and the floating-point task context.
+	static constexpr unsigned int MoveTaskStackWords = 1024;
+#else
 	static constexpr unsigned int MoveTaskStackWords = 450;
+#endif
 	static Task<MoveTaskStackWords> moveTask;
 
 	static constexpr size_t LaserTaskStackWords = 300;				// stack size in dwords for the laser and IOBits task (increased to support scanning Z probes)
